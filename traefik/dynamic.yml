@@ -1,0 +1,32 @@
+# Configuration dynamique de Traefik : routage vers Roundcube.
+
+http:
+  routers:
+    roundcube:
+      rule: "PathPrefix(`/`)"
+      entryPoints: [web]
+      service: roundcube
+      middlewares: [security-headers]
+
+  middlewares:
+    security-headers:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: same-origin
+        # Roundcube utilise des iframes de même origine : SAMEORIGIN et non DENY.
+        customFrameOptionsValue: SAMEORIGIN
+        permissionsPolicy: "camera=(), microphone=(), geolocation=()"
+        customResponseHeaders:
+          Server: ""            # masque la bannière du serveur
+          X-Powered-By: ""      # masque la version de PHP
+
+  services:
+    roundcube:
+      loadBalancer:
+        passHostHeader: true
+        servers:
+          - url: "http://roundcube:80"
+        healthCheck:
+          path: /
+          interval: 15s
+          timeout: 5s

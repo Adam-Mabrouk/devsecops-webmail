@@ -1,0 +1,4 @@
+# Règles d'alerte Prometheus.
+# Les règles du projet (CPU, RAM, webmail indisponible, latence p95, taux de 5xx,
+# vulnérabilité critique) sont ajoutées en phase 5.
+groups: []

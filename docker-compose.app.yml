@@ -1,6 +1,6 @@
-# Application cible : Roundcube + PostgreSQL + serveur mail de test GreenMail.
+# Application cible : Traefik -> Roundcube + PostgreSQL + serveur mail de test GreenMail.
 # Démarrage : docker compose -f docker-compose.app.yml up -d --build
-# Accès     : http://localhost:8080
+# Accès     : http://localhost:8080 (via Traefik)
 
 name: webmail-app
 
@@ -50,7 +50,7 @@ services:
   roundcube:
     build:
       context: ./app
-    image: webmail-roundcube:phase2
+    image: webmail-roundcube:local
     restart: unless-stopped
     depends_on:
       db:
@@ -71,11 +71,36 @@ services:
       ROUNDCUBEMAIL_DES_KEY: ${ROUNDCUBEMAIL_DES_KEY:?Définir ROUNDCUBEMAIL_DES_KEY dans .env (24 caractères)}
       ROUNDCUBEMAIL_SKIN: elastic
       ROUNDCUBEMAIL_PLUGINS: archive,zipdownload
-    ports:
-      - "8080:80"
+    # Plus de port publié : Roundcube n'est joignable que via Traefik.
     volumes:
       - roundcube-temp:/tmp/roundcube-temp
     networks: [webmail]
+
+  traefik:
+    # Reverse proxy : métriques HTTP, traces OpenTelemetry et logs d'accès JSON.
+    image: traefik:v3.8.0
+    restart: unless-stopped
+    depends_on:
+      roundcube:
+        condition: service_healthy
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+    ports:
+      - "8080:80"                 # webmail
+      - "127.0.0.1:8090:8090"     # tableau de bord Traefik (local uniquement)
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      webmail:
+        # IP fixe : Roundcube ne fait confiance à l'en-tête X-Forwarded-For
+        # que pour cette adresse (proxy_whitelist dans app/config/custom.inc.php).
+        ipv4_address: 172.30.0.10
 
 volumes:
   db-data:
@@ -85,3 +110,6 @@ networks:
   webmail:
     # Nom fixe : les piles d'observabilité et de sécurité s'y rattacheront.
     name: webmail-net
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

@@ -21,6 +21,10 @@ $config['ip_check'] = true;          // la session est liée à l'adresse IP
 $config['x_frame_options'] = 'sameorigin';
 $config['use_https'] = false;        // environnement local uniquement (pas de TLS)
 
-// Journaux sur la sortie standard : récupérés par Promtail en phase 3.
+// Roundcube est derrière Traefik : seule l'IP fixe de Traefik est autorisée à
+// transmettre l'adresse réelle du client (en-tête X-Forwarded-For).
+$config['proxy_whitelist'] = ['172.30.0.10'];
+
+// Journaux sur la sortie standard : collectés par Alloy et envoyés à Loki.
 $config['log_driver'] = 'stdout';
 $config['log_logins'] = true;

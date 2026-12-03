@@ -1,0 +1,71 @@
+// Grafana Alloy : collecte des logs de tous les conteneurs et envoi vers Loki.
+// Alloy remplace Promtail, arrivé en fin de vie (plus de correctifs de sécurité).
+// L'accès à Docker passe par docker-socket-proxy, en lecture seule.
+
+discovery.docker "conteneurs" {
+  host             = "tcp://docker-socket-proxy:2375"
+  refresh_interval = "10s"
+}
+
+discovery.relabel "conteneurs" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_project"]
+    target_label  = "project"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+}
+
+loki.source.docker "conteneurs" {
+  host          = "tcp://docker-socket-proxy:2375"
+  targets       = discovery.docker.conteneurs.targets
+  relabel_rules = discovery.relabel.conteneurs.rules
+  forward_to    = [loki.process.traitement.receiver]
+}
+
+loki.process "traitement" {
+  // Logs d'accès JSON de Traefik : on extrait la méthode et le code de statut
+  // comme labels (faible cardinalité) et le trace_id comme métadonnée structurée
+  // (forte cardinalité, ne doit pas devenir un label), pour le lien logs -> traces.
+  stage.match {
+    selector = "{service=\"traefik\"} |= \"DownstreamStatus\""
+
+    stage.json {
+      expressions = {
+        method   = "RequestMethod",
+        status   = "DownstreamStatus",
+        trace_id = "TraceId",
+      }
+    }
+    stage.static_labels {
+      values = { log_type = "access" }
+    }
+    stage.labels {
+      values = { method = "", status = "" }
+    }
+    stage.structured_metadata {
+      values = { trace_id = "" }
+    }
+  }
+
+  forward_to = [loki.write.loki.receiver]
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

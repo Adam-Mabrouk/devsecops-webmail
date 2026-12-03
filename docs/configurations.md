@@ -18,7 +18,7 @@ Force les fins de ligne LF pour tous les fichiers texte (CRLF seulement pour les
 |---|---|---|---|
 | `db` | `postgres:17.12-alpine` | aucun | Base de données de Roundcube (volume `db-data`) |
 | `mailserver` | `greenmail/standalone:2.1.16` | `127.0.0.1:3025` (SMTP), `127.0.0.1:3143` (IMAP) | Serveur mail de test |
-| `roundcube` | `webmail-roundcube:phase2` (construite depuis `app/`) | `8080` → 80 | Webmail |
+| `roundcube` | `webmail-roundcube:local` (construite depuis `app/`) | aucun depuis la phase 3 (accès via Traefik) | Webmail |
 
 - **Réseau** `webmail-net` (nom fixe) : les piles d'observabilité et de sécurité s'y rattacheront.
 - **Ordre de démarrage** : Roundcube attend que `db` et `mailserver` soient `healthy` (`depends_on: condition: service_healthy`).
@@ -48,7 +48,86 @@ Paramètres de `custom.inc.php` :
 | `session_lifetime` | `30` | Expiration de session après 30 min d'inactivité |
 | `ip_check` | `true` | Session liée à l'adresse IP (limite le vol de session) |
 | `x_frame_options` | `sameorigin` | Protection contre le clickjacking |
-| `log_driver` / `log_logins` | `stdout` / `true` | Journaux de connexion sur la sortie standard, collectés par Promtail en phase 3 |
+| `log_driver` / `log_logins` | `stdout` / `true` | Journaux de connexion sur la sortie standard, collectés par Alloy (phase 3) |
 
 ### Variables `.env` ajoutées
 `ROUNDCUBEMAIL_DES_KEY` (24 caractères, chiffrement des mots de passe en session), `MAIL_DOMAIN`, `TEST_USER_LOGIN`, `TEST_USER_PASSWORD`.
+
+## Phase 3 — Observabilité
+
+### Démarrage
+
+```powershell
+docker compose -f docker-compose.app.yml up -d --build --wait     # crée le réseau webmail-net
+docker compose -f docker-compose.observability.yml up -d --wait
+```
+
+### Traefik (`traefik/`, service `traefik` de `docker-compose.app.yml`)
+
+| Fichier | Contenu |
+|---|---|
+| `traefik.yml` (statique) | Points d'entrée `web` (:80, publié sur 8080), `metrics` (:8082, interne), `traefik` (:8090, tableau de bord et ping, publié sur 127.0.0.1). Métriques Prometheus avec labels de point d'entrée, de routeur et de service ; seuils d'histogramme de 50 ms à 10 s. Traces OTLP gRPC vers `otel-collector:4317`, 100 % des requêtes échantillonnées. Logs applicatifs et logs d'accès en JSON ; en-têtes supprimés des logs sauf `User-Agent` et `Referer` (les cookies de session ne sont jamais journalisés). |
+| `dynamic.yml` | Routeur `PathPrefix(/)` vers `http://roundcube:80`, avec healthcheck du backend et middleware `security-headers`. |
+
+Le conteneur Traefik tourne avec `read_only: true` et `no-new-privileges`, et n'a pas accès au socket Docker. Roundcube n'a plus de port publié.
+
+### `docker-compose.observability.yml` (projet `webmail-observability`)
+
+| Service | Image | Accès depuis l'hôte | Rôle |
+|---|---|---|---|
+| `prometheus` | `prom/prometheus:v3.16.0` | 127.0.0.1:9090 | Collecte des métriques, rétention 15 jours, réception en remote write (Tempo, et k6 en phase 10), stockage des exemplars |
+| `alertmanager` | `prom/alertmanager:v0.35.1` | 127.0.0.1:9093 | Routage des alertes (destinataires en phase 5) |
+| `node-exporter` | `prom/node-exporter:v1.13.1` | — | CPU, RAM, disque et réseau de la VM WSL2 qui exécute les conteneurs |
+| `cadvisor` | `ghcr.io/google/cadvisor:v0.61.1` | — | Ressources par conteneur (labels `com.docker.compose.service` et `project` conservés) |
+| `blackbox-exporter` | `prom/blackbox-exporter:v0.29.1` | — | Sondes HTTP et TCP |
+| `loki` | `grafana/loki:3.7.11` | 127.0.0.1:3100 | Stockage des logs (TSDB, schéma v13, rétention 7 jours) |
+| `alloy` | `grafana/alloy:v1.22.0` | 127.0.0.1:12345 | Collecte des logs Docker vers Loki |
+| `docker-socket-proxy` | `tecnativa/docker-socket-proxy:v0.4.2` | — | Accès en lecture seule à l'API Docker pour Alloy |
+| `otel-collector` | `otel/opentelemetry-collector-contrib:0.166.0` | 127.0.0.1:4317/4318 | Réception OTLP, puis export vers Tempo |
+| `tempo` | `grafana/tempo:2.10.10` | 127.0.0.1:3200 | Stockage des traces (rétention 72 h) et génération de métriques de service |
+| `grafana` | `grafana/grafana:13.3.2` | 127.0.0.1:3000 | Visualisation |
+
+Une ancre YAML commune (`x-durcissement`) applique `restart: unless-stopped`, `no-new-privileges` et le réseau `webmail-net` ; certains services sont en plus en `read_only`. Le réseau `webmail-net` est déclaré `external` : il appartient à la pile applicative.
+
+### Prometheus (`observability/prometheus/prometheus.yml`)
+
+18 cibles, collectées toutes les 15 s :
+
+- **application** : `traefik:8082` ;
+- **infrastructure** : `node-exporter`, `cadvisor` ;
+- **sondes blackbox** : en HTTP, `http://traefik/`, `http://roundcube/`, `http://loki:3100/ready` et `http://tempo:3200/ready` ; en TCP, `mailserver:3025` (SMTP), `mailserver:3143` (IMAP) et `db:5432` (PostgreSQL) ;
+- **la pile elle-même** : Prometheus, Alertmanager, blackbox, Loki, Tempo, OTel Collector, Alloy, Grafana.
+
+`alert.rules.yml` est vide pour l'instant (`groups: []`) : il sera rempli en phase 5.
+
+### Alloy (`observability/alloy/config.alloy`)
+
+1. `discovery.docker` découvre tous les conteneurs via `tcp://docker-socket-proxy:2375`.
+2. `discovery.relabel` crée les labels `container`, `service` (service compose), `project` et `stream`.
+3. `loki.process` traite les logs d'accès Traefik (repérés à la présence de `DownstreamStatus`) :
+   - labels `log_type="access"`, `method` et `status` (faible cardinalité) ;
+   - `trace_id` en **métadonnée structurée** : ce n'est pas un label, car il est unique par requête et ferait exploser l'index de Loki.
+4. `loki.write` envoie les logs vers `http://loki:3100/loki/api/v1/push`.
+
+### OTel Collector (`observability/otel-collector/config.yml`)
+
+Récepteur OTLP (gRPC 4317 et HTTP 4318). Processeurs : `memory_limiter` (256 Mio), `resource` (ajoute `deployment.environment=local`), `batch`. Exportateur `otlp/tempo`. Les métriques internes du collecteur sont exposées sur :8888 pour Prometheus.
+
+### Tempo (`observability/tempo/tempo.yml`)
+
+Mode monolithique, stockage local, récepteur OTLP gRPC. Le `metrics_generator` (processeurs `service-graphs`, `span-metrics`, `local-blocks`) écrit dans Prometheus via `/api/v1/write`, exemplars compris.
+
+### Grafana (`observability/grafana/`)
+
+- `provisioning/datasources/datasources.yml` : Prometheus (par défaut), Loki, Tempo et Alertmanager, avec des **UID fixes** (`prometheus`, `loki`, `tempo`, `alertmanager`) et non modifiables depuis l'interface. Liens configurés :
+  - Loki → Tempo : champ dérivé sur la métadonnée `trace_id`, bouton « Voir la trace » ;
+  - Tempo → Loki : `tracesToLogsV2`, `service.name` correspond au label `service` ;
+  - Tempo → Prometheus : `serviceMap`, `tracesToMetrics` ;
+  - Prometheus → Tempo : exemplars `trace_id`.
+- `provisioning/dashboards/dashboards.yml` : charge les JSON de `observability/grafana/dashboards/` (phase 4) dans le dossier « DevSecOps Webmail ».
+- Variables : identifiants administrateur lus dans `.env`, inscription et accès anonyme désactivés, télémétrie de Grafana désactivée, interface en français.
+
+### Remarques d'exploitation
+
+- **Loki** n'a pas de healthcheck Docker : son image est « distroless », sans shell ni `wget`. Sa disponibilité est suivie par Prometheus (job `loki` et sonde `/ready`).
+- **Pause de la VM** : si le PC se met en veille ou si Docker Desktop suspend sa VM (mode « Resource Saver »), Loki peut se retirer de son propre « ring » au réveil, et `/ready` renvoie alors 503. Correctif : `docker compose -f docker-compose.observability.yml restart loki`.

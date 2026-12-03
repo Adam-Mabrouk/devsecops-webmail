@@ -1,0 +1,73 @@
+# Configuration statique de Traefik (reverse proxy devant Roundcube).
+# Rôle dans le projet : point d'entrée unique qui fournit gratuitement
+#   - les métriques HTTP Prometheus (requêtes, latence, codes de statut),
+#   - les traces OpenTelemetry (vers l'OTel Collector, puis Tempo),
+#   - des logs d'accès JSON (collectés par Alloy vers Loki).
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+entryPoints:
+  # Trafic utilisateur : publié sur http://localhost:8080 par docker compose.
+  web:
+    address: ":80"
+  # Métriques Prometheus : uniquement sur le réseau interne.
+  metrics:
+    address: ":8082"
+    observability:
+      accessLogs: false
+      metrics: false
+      tracing: false
+  # Tableau de bord Traefik + ping (healthcheck) : publié sur 127.0.0.1:8090.
+  traefik:
+    address: ":8090"
+    observability:
+      accessLogs: false
+      metrics: false
+      tracing: false
+
+# Configuration dynamique lue depuis un fichier : Traefik n'a pas besoin du
+# socket Docker (qui donnerait un accès équivalent à root sur l'hôte).
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+    watch: true
+
+api:
+  dashboard: true
+  insecure: true   # tableau de bord sans authentification : publié sur 127.0.0.1 seulement
+
+ping:
+  entryPoint: traefik
+
+log:
+  level: INFO
+  format: json
+
+accessLog:
+  format: json
+  fields:
+    defaultMode: keep
+    headers:
+      defaultMode: drop          # pas d'en-têtes par défaut (cookies de session, etc.)
+      names:
+        User-Agent: keep
+        Referer: keep
+
+metrics:
+  prometheus:
+    entryPoint: metrics
+    addEntryPointsLabels: true
+    addRoutersLabels: true
+    addServicesLabels: true
+    # Seuils adaptés au SLO de latence (alerte p95 > 1 s en phase 5).
+    buckets: [0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+
+tracing:
+  serviceName: traefik
+  sampleRate: 1.0            # 100 % des requêtes tracées (environnement de démonstration)
+  otlp:
+    grpc:
+      endpoint: otel-collector:4317
+      insecure: true

@@ -11,7 +11,7 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 ## Environnement
 - Windows + Docker Desktop (backend WSL2), Git, PowerShell.
 - Hébergement du code et CI/CD : **GitHub + GitHub Actions**.
-- Application cible : **Roundcube** (image Docker officielle `roundcube/roundcubemail`) + serveur mail de test (`mailhog` ou `greenmail`) + base PostgreSQL.
+- Application cible : **Roundcube** (image Docker officielle `roundcube/roundcubemail`) + serveur mail de test **GreenMail** (SMTP + IMAP ; MailHog écarté car sans IMAP) + base PostgreSQL, derrière un reverse proxy **Traefik**.
 - Tout tourne en local avec `docker compose`.
 
 ## Stack retenue
@@ -25,9 +25,10 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 | DAST | OWASP ZAP (baseline scan, full scan en option) |
 | Gestion des vulnérabilités | DefectDojo (import des rapports SARIF/JSON) |
 | Politique de blocage | Script `scripts/security_gate.py` : échec si ≥1 Critical, ou > N High |
-| Métriques | Prometheus + node_exporter + cAdvisor + blackbox_exporter |
-| Logs | Loki + Promtail (ou Grafana Alloy) |
-| Traces | OpenTelemetry Collector + Tempo |
+| Reverse proxy | **Traefik** devant Roundcube (http://localhost:8080) : métriques HTTP Prometheus (requêtes, latence, codes de statut), traces OpenTelemetry, logs d'accès JSON. Configuration par fichier, sans socket Docker. |
+| Métriques | Prometheus + Traefik + node_exporter + cAdvisor + blackbox_exporter |
+| Logs | Loki + **Grafana Alloy** (Promtail est en fin de vie depuis 2026 : plus de correctifs de sécurité). Alloy lit Docker via `docker-socket-proxy` en lecture seule. |
+| Traces | Traefik → OpenTelemetry Collector → Tempo (Tempo génère aussi des métriques de service vers Prometheus) |
 | Dashboards | Grafana (provisionné par fichiers) |
 | Alerting | Prometheus Alertmanager + Grafana alerting → e-mail (MailHog) / webhook Discord ou Slack |
 | Tests de charge | k6 (métriques envoyées vers Prometheus via remote write) |
@@ -49,11 +50,14 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 ├── scripts/
 │   ├── security_gate.py
 │   └── upload_defectdojo.py
+├── traefik/                  # traefik.yml (statique), dynamic.yml (routage vers Roundcube)
 ├── observability/
 │   ├── prometheus/ (prometheus.yml, alert.rules.yml)
-│   ├── alertmanager/
-│   ├── loki/ promtail/ tempo/ otel-collector/
-│   └── grafana/provisioning/ (datasources, dashboards/*.json)
+│   ├── alertmanager/ blackbox/
+│   ├── loki/ alloy/ tempo/ otel-collector/
+│   └── grafana/
+│       ├── provisioning/ (datasources, dashboards = fournisseur)
+│       └── dashboards/*.json
 ├── load-tests/k6/scenario.js
 ├── docker-compose.app.yml
 ├── docker-compose.observability.yml
@@ -68,7 +72,7 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 ## Plan de travail (une phase à la fois, valider avec l'utilisateur avant de passer à la suivante)
 1. **Initialisation** : dépôt Git, arborescence, README, `.gitignore`, vérification Docker.
 2. **Application** : Roundcube + PostgreSQL + serveur mail de test via `docker-compose.app.yml`, accessible sur http://localhost:8080.
-3. **Observabilité** : Prometheus, exporters, Loki, Promtail, Tempo, OTel Collector, Grafana, Alertmanager. Datasources et dashboards provisionnés automatiquement.
+3. **Observabilité** : Traefik devant Roundcube, Prometheus, exporters, Loki, Alloy, Tempo, OTel Collector, Grafana, Alertmanager. Datasources et dashboards provisionnés automatiquement.
 4. **Dashboards** : (a) Infrastructure (CPU, RAM, disque, réseau par conteneur), (b) Application (temps de réponse, disponibilité, taux d'erreurs HTTP, logs), (c) Sécurité (nombre de vulnérabilités par sévérité et par outil, statut de la dernière pipeline).
 5. **Alerting** : règles (CPU > 80 %, RAM > 85 %, Webmail down, latence p95 > 1 s, taux 5xx > 5 %, nouvelle vulnérabilité critique) + notification démontrable.
 6. **Pipeline sécurité** : `security.yml` avec Semgrep, Gitleaks, Trivy fs + image, rapports SARIF uploadés en artefacts et dans l'onglet Security de GitHub, puis `security_gate.py`.
@@ -86,6 +90,8 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 - Aucun vrai secret dans le dépôt : utiliser `.env` (ignoré par Git) + `.env.example`. Seule exception : le secret factice du scénario de démo, clairement marqué.
 - Le code vulnérable de démo doit rester isolé et marqué `# DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION`.
 - Mettre à jour `docs/` au fil de l'eau.
+- Ordre de démarrage : `docker-compose.app.yml` d'abord (il crée le réseau `webmail-net`, sous-réseau 172.30.0.0/24, Traefik en 172.30.0.10), puis `docker-compose.observability.yml`.
+- Publier les interfaces d'administration sur `127.0.0.1` uniquement ; seul le webmail (8080) est exposé.
 
 ## GitHub
 - Dépôt privé `Adam-Mabrouk/devsecops-webmail`, branche principale `main`.

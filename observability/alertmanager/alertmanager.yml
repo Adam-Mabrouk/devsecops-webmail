@@ -1,0 +1,11 @@
+# Configuration minimale d'Alertmanager.
+# Les destinataires (e-mail via GreenMail, webhook) sont configurés en phase 5.
+route:
+  receiver: "aucun"
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: "aucun"

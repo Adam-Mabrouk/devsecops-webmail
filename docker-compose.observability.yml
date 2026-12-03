@@ -1,0 +1,215 @@
+# Pile d'observabilité : métriques, logs, traces, tableaux de bord et alertes.
+# Prérequis : la pile applicative est démarrée (elle crée le réseau webmail-net).
+#   docker compose -f docker-compose.app.yml up -d --build --wait
+#   docker compose -f docker-compose.observability.yml up -d --wait
+#
+# Toutes les interfaces sont publiées sur 127.0.0.1 uniquement.
+
+name: webmail-observability
+
+x-durcissement: &durcissement
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  networks: [webmail]
+
+services:
+  # ---------------------------------------------------------------- Métriques
+  prometheus:
+    <<: *durcissement
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle                  # rechargement à chaud : POST /-/reload
+      - --web.enable-remote-write-receiver      # reçoit les métriques de Tempo et de k6
+      - --enable-feature=exemplar-storage       # liens métriques -> traces
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/alert.rules.yml:/etc/prometheus/alert.rules.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  alertmanager:
+    <<: *durcissement
+    image: prom/alertmanager:v0.35.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:9093:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:9093/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  node-exporter:
+    <<: *durcissement
+    image: prom/node-exporter:v1.13.1
+    # Sous Docker Desktop, « l'hôte » observé est la machine virtuelle WSL2 qui exécute les conteneurs.
+    pid: host
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    read_only: true
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.61.1
+    restart: unless-stopped
+    networks: [webmail]
+    # cAdvisor lit les cgroups du noyau : il a besoin d'un accès privilégié.
+    # Risque accepté (environnement local) : son module Docker interroge aussi
+    # containerd par socket Unix, il ne peut donc pas passer par docker-socket-proxy ;
+    # étant déjà privilégié, le proxy ne réduirait de toute façon pas ses droits.
+    privileged: true
+    devices:
+      - /dev/kmsg
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.service,com.docker.compose.project
+      - --disable_metrics=percpu,sched,tcp,udp,disk,diskIO,hugetlb,referenced_memory,cpu_topology,resctrl
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro          # sockets Docker et containerd
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+
+  blackbox-exporter:
+    <<: *durcissement
+    image: prom/blackbox-exporter:v0.29.1
+    command:
+      - --config.file=/etc/blackbox/blackbox.yml
+    volumes:
+      - ./observability/blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    read_only: true
+
+  # --------------------------------------------------------------------- Logs
+  loki:
+    <<: *durcissement
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./observability/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    # Pas de healthcheck Docker : l'image Loki est « distroless » (ni shell ni wget).
+    # Sa disponibilité est surveillée par Prometheus (job « loki » et sonde blackbox sur /ready).
+
+  alloy:
+    <<: *durcissement
+    image: grafana/alloy:v1.22.0
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+    ports:
+      - "127.0.0.1:12345:12345"   # interface de débogage d'Alloy
+    depends_on:
+      - docker-socket-proxy
+      - loki
+
+  # Proxy du socket Docker pour Alloy : n'expose que les appels en lecture
+  # nécessaires (conteneurs et leurs logs, réseaux). Aucun appel en écriture (POST=0).
+  docker-socket-proxy:
+    <<: *durcissement
+    image: tecnativa/docker-socket-proxy:v0.4.2
+    environment:
+      CONTAINERS: 1
+      NETWORKS: 1
+      INFO: 1
+      VERSION: 1
+      EVENTS: 1
+      POST: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # ------------------------------------------------------------------- Traces
+  otel-collector:
+    <<: *durcissement
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol/config.yml"]
+    volumes:
+      - ./observability/otel-collector/config.yml:/etc/otelcol/config.yml:ro
+    ports:
+      - "127.0.0.1:4317:4317"   # OTLP gRPC
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
+    read_only: true
+    depends_on:
+      - tempo
+
+  tempo:
+    <<: *durcissement
+    image: grafana/tempo:2.10.10
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    user: "10001"
+    volumes:
+      - ./observability/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+
+  # --------------------------------------------------------------- Visualisation
+  grafana:
+    <<: *durcissement
+    image: grafana/grafana:13.3.2
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?Définir GRAFANA_ADMIN_USER dans .env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Définir GRAFANA_ADMIN_PASSWORD dans .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_USERS_DEFAULT_LANGUAGE: fr-FR
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    depends_on:
+      - prometheus
+      - loki
+      - tempo
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  loki-data:
+  alloy-data:
+  tempo-data:
+  grafana-data:
+
+networks:
+  webmail:
+    name: webmail-net
+    external: true     # créé par docker-compose.app.yml

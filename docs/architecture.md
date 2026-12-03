@@ -15,7 +15,7 @@ flowchart LR
     sast --> dd[DefectDojo]
     dast --> dd
     gate -->|OK| deploy[Déploiement Docker Compose]
-    deploy --> app[Roundcube + PostgreSQL + Mail de test]
+    deploy --> app[Traefik → Roundcube + PostgreSQL + GreenMail]
     app --> obs[Prometheus / Loki / Tempo]
     dd --> obs
     obs --> graf[Grafana]
@@ -32,11 +32,12 @@ La justification détaillée de chaque outil est ajoutée lors des phases corres
 
 ```mermaid
 flowchart LR
-    user[Navigateur] -->|HTTP :8080| rc[Roundcube 1.7.7<br/>Apache + PHP]
+    user[Navigateur] -->|HTTP :8080| tr[Traefik 3.8] --> rc[Roundcube 1.7.7<br/>Apache + PHP]
     rc -->|SQL :5432| pg[(PostgreSQL 17)]
     rc -->|IMAP :3143| gm[GreenMail 2.1<br/>SMTP + IMAP]
     rc -->|SMTP :3025| gm
     subgraph webmail-net
+        tr
         rc
         pg
         gm
@@ -47,3 +48,63 @@ flowchart LR
 - **PostgreSQL** plutôt que SQLite : un vrai serveur de base de données, plus proche d'un déploiement réel et supervisable en phase 3.
 - **GreenMail** plutôt que MailHog : Roundcube authentifie les utilisateurs par **IMAP**, et MailHog ne fournit que SMTP et une interface web. GreenMail fournit SMTP et IMAP, crée les comptes de test au démarrage et vérifie les mots de passe.
 - **Image Roundcube construite par le projet** (`app/Dockerfile`) : elle porte notre configuration, sera scannée par Trivy et recevra le plugin vulnérable de démonstration.
+
+### Observabilité (phase 3)
+
+```mermaid
+flowchart LR
+    user[Navigateur] -->|:8080| tr[Traefik]
+    tr --> rc[Roundcube]
+
+    subgraph Métriques
+        prom[(Prometheus)]
+    end
+    subgraph Logs
+        alloy[Alloy] --> loki[(Loki)]
+    end
+    subgraph Traces
+        otel[OTel Collector] --> tempo[(Tempo)]
+    end
+
+    tr -- "métriques HTTP :8082" --> prom
+    tr -- "spans OTLP gRPC" --> otel
+    tr -- "logs d'accès JSON (stdout)" --> proxy[docker-socket-proxy<br/>lecture seule]
+    rc -- "logs (stdout)" --> proxy
+    proxy --> alloy
+    tempo -- "métriques de service<br/>(remote write)" --> prom
+    ne[node_exporter] --> prom
+    cad[cAdvisor] --> prom
+    bb[blackbox_exporter<br/>HTTP + TCP] --> prom
+    prom --> am[Alertmanager]
+    prom & loki & tempo & am --> graf[Grafana]
+```
+
+#### Pourquoi un reverse proxy Traefik devant Roundcube ?
+
+Roundcube (PHP sous Apache) n'expose **ni métriques Prometheus ni traces OpenTelemetry**, et ses logs Apache sont au format texte. Instrumenter PHP (extension OpenTelemetry, exporter Apache) demanderait de modifier l'image et de maintenir ce code. Placer Traefik devant l'application apporte les trois signaux **sans toucher à Roundcube** :
+
+| Signal | Ce que fournit Traefik | Utilisation |
+|---|---|---|
+| Métriques | `traefik_service_requests_total` (par code, méthode), `traefik_service_request_duration_seconds` (histogramme) | Débit, taux d'erreurs 5xx, latence p95 : dashboards (phase 4) et alertes (phase 5) |
+| Traces | Un span par requête, exporté en OTLP vers l'OTel Collector puis Tempo | Analyse de la latence requête par requête |
+| Logs | Logs d'accès **JSON** (statut, durée, méthode, chemin, `TraceId`) | Recherche dans Loki ; le `TraceId` relie chaque log à sa trace |
+
+C'est aussi l'architecture d'un déploiement réel : un point d'entrée unique, où l'on centralise les en-têtes de sécurité (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, masquage de `Server` et `X-Powered-By`) et où l'on ajouterait TLS. Ces en-têtes seront vérifiés par ZAP en phase 8.
+
+Choix de mise en œuvre :
+
+- **Configuration par fichier** (`traefik/dynamic.yml`) plutôt que par labels Docker : Traefik n'a **pas accès au socket Docker**, qui équivaut à un accès root sur l'hôte.
+- **IP fixe pour Traefik** (172.30.0.10) : Roundcube ne fait confiance à l'en-tête `X-Forwarded-For` que pour cette adresse (`proxy_whitelist`). Les journaux de connexion gardent ainsi l'IP réelle du client, sans permettre à un client de falsifier son adresse.
+- **Ports séparés** : le trafic utilisateur (8080), les métriques (8082, réseau interne uniquement) et le tableau de bord (8090, sur `127.0.0.1`) sont sur des points d'entrée distincts, eux-mêmes exclus des métriques, logs et traces.
+- **Traefik plutôt que Nginx** : Nginx open source n'exporte ni métriques Prometheus détaillées (histogrammes de latence) ni traces OpenTelemetry sans modules tiers ; Traefik les fournit nativement.
+
+#### Autres choix
+
+- **Grafana Alloy plutôt que Promtail** : Promtail est en fin de vie (plus de correctifs de sécurité depuis 2026), ce qui serait incohérent dans un projet DevSecOps. Alloy est son successeur officiel.
+- **docker-socket-proxy** : Alloy découvre les conteneurs et lit leurs logs via l'API Docker. Il y accède à travers un proxy qui n'autorise que les requêtes en lecture (conteneurs, réseaux), et jamais en écriture.
+- **cAdvisor** garde un accès direct au socket : il est obligatoirement privilégié (lecture des cgroups) et interroge aussi containerd par socket Unix, que le proxy ne sait pas relayer. C'est un risque accepté pour un environnement local de démonstration.
+- **OpenTelemetry Collector entre les applications et Tempo** : les applications ne connaissent que le protocole standard OTLP. Changer de backend de traces, ajouter un échantillonnage ou filtrer des attributs sensibles se fait dans le collecteur, sans toucher aux applications.
+- **Tempo génère des métriques** (graphe de services, métriques RED par span) et les écrit dans Prometheus : cela alimente la vue « Service Map » de Grafana.
+- **blackbox_exporter** sonde le parcours utilisateur (`http://traefik/`), Roundcube en direct (pour distinguer une panne du proxy d'une panne de l'application), ainsi que SMTP, IMAP et PostgreSQL en TCP.
+- **Corrélation des trois signaux dans Grafana** : un log d'accès renvoie vers sa trace (champ dérivé `trace_id`), une trace renvoie vers les logs du même service, et les exemplars Prometheus renvoient vers les traces.
+- **Exposition minimale** : seul le webmail (8080) est publié sur toutes les interfaces. Les outils d'administration (Grafana, Prometheus, Alertmanager, Loki, Tempo, tableau de bord Traefik) ne le sont que sur `127.0.0.1`.

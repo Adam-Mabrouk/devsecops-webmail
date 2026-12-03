@@ -1,0 +1,87 @@
+# Configuration de Prometheus : collecte des métriques de toute la plateforme.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    plateforme: devsecops-webmail
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/alert.rules.yml
+
+scrape_configs:
+  # --- Application ---
+  - job_name: traefik            # métriques HTTP : requêtes, latence, codes de statut
+    static_configs:
+      - targets: ["traefik:8082"]
+
+  # --- Infrastructure ---
+  - job_name: node-exporter      # machine hôte (VM WSL2 de Docker Desktop) : CPU, RAM, disque, réseau
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  - job_name: cadvisor           # ressources consommées par chaque conteneur
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["cadvisor:8080"]
+
+  # --- Sondes de disponibilité (blackbox_exporter) ---
+  - job_name: blackbox-http
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://traefik:80/        # parcours utilisateur réel (via le reverse proxy)
+          - http://roundcube:80/      # Roundcube en direct (isole une panne de Traefik)
+          - http://loki:3100/ready    # Loki prêt à recevoir des logs (image sans healthcheck)
+          - http://tempo:3200/ready   # Tempo prêt à recevoir des traces
+    relabel_configs: &blackbox_relabel
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  - job_name: blackbox-tcp
+    metrics_path: /probe
+    params:
+      module: [tcp_connect]
+    static_configs:
+      - targets:
+          - mailserver:3025   # SMTP
+          - mailserver:3143   # IMAP
+          - db:5432           # PostgreSQL
+    relabel_configs: *blackbox_relabel
+
+  # --- Pile d'observabilité elle-même ---
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+  - job_name: blackbox-exporter
+    static_configs:
+      - targets: ["blackbox-exporter:9115"]
+  - job_name: loki
+    static_configs:
+      - targets: ["loki:3100"]
+  - job_name: tempo
+    static_configs:
+      - targets: ["tempo:3200"]
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8888"]
+  - job_name: alloy
+    static_configs:
+      - targets: ["alloy:12345"]
+  - job_name: grafana
+    static_configs:
+      - targets: ["grafana:3000"]
