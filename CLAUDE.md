@@ -86,3 +86,12 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 - Aucun vrai secret dans le dépôt : utiliser `.env` (ignoré par Git) + `.env.example`. Seule exception : le secret factice du scénario de démo, clairement marqué.
 - Le code vulnérable de démo doit rester isolé et marqué `# DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION`.
 - Mettre à jour `docs/` au fil de l'eau.
+
+## GitHub
+- Dépôt privé `Adam-Mabrouk/devsecops-webmail`, branche principale `main`.
+- Utiliser **GitHub CLI (`gh`)** pour tout ce qui touche à GitHub :
+  - pousser et créer les branches distantes (`git push` via l'authentification de `gh`) ;
+  - suivre les pipelines : `gh run list`, `gh run watch` ;
+  - lire les logs d'échec : `gh run view <id> --log-failed` ;
+  - ouvrir et suivre les Pull Requests : `gh pr create`, `gh pr checks`, `gh pr view` ;
+  - configurer la protection de branche et les paramètres du dépôt : `gh api` (ex. `repos/{owner}/{repo}/branches/main/protection`).
