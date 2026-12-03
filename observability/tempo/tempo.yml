@@ -22,6 +22,8 @@ compactor:
 # Génère des métriques à partir des traces (graphe de services, métriques RED
 # par span) et les écrit dans Prometheus : utilisé par la « Service Map » de Grafana.
 metrics_generator:
+  # Roundcube n'est pas instrumenté : son nœud « virtuel » est déduit de
+  # l'attribut peer.service, ajouté au span client de Traefik par l'OTel Collector.
   registry:
     external_labels:
       source: tempo

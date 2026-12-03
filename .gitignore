@@ -43,3 +43,6 @@ desktop.ini
 
 # --- Fichiers locaux de Claude Code ---
 .claude/settings.local.json
+
+# --- Captures : état de page en cas d'échec du script ---
+docs/captures/erreur.png

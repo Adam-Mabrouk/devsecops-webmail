@@ -111,7 +111,9 @@ Une ancre YAML commune (`x-durcissement`) applique `restart: unless-stopped`, `n
 
 ### OTel Collector (`observability/otel-collector/config.yml`)
 
-Récepteur OTLP (gRPC 4317 et HTTP 4318). Processeurs : `memory_limiter` (256 Mio), `resource` (ajoute `deployment.environment=local`), `batch`. Exportateur `otlp/tempo`. Les métriques internes du collecteur sont exposées sur :8888 pour Prometheus.
+Récepteur OTLP (gRPC 4317 et HTTP 4318). Processeurs : `memory_limiter` (256 Mio), `transform/peer_service`, `resource` (ajoute `deployment.environment=local`), `batch`. Exportateur `otlp/tempo`. Les métriques internes du collecteur sont exposées sur :8888 pour Prometheus.
+
+`transform/peer_service` recopie `server.address` dans `peer.service`, uniquement sur les spans **clients** qui n'en ont pas. Traefik ne renseigne pas `peer.service` quand il appelle Roundcube ; grâce à cette règle, Tempo crée le nœud virtuel `roundcube` dans le graphe de services. La configuration de Tempo est volontairement laissée par défaut : ajouter `server.address` à ses `peer_attributes` renommerait aussi le client des spans racines (`localhost:8080` ou `traefik:80` au lieu de `user`).
 
 ### Tempo (`observability/tempo/tempo.yml`)
 
@@ -131,3 +133,24 @@ Mode monolithique, stockage local, récepteur OTLP gRPC. Le `metrics_generator` 
 
 - **Loki** n'a pas de healthcheck Docker : son image est « distroless », sans shell ni `wget`. Sa disponibilité est suivie par Prometheus (job `loki` et sonde `/ready`).
 - **Pause de la VM** : si le PC se met en veille ou si Docker Desktop suspend sa VM (mode « Resource Saver »), Loki peut se retirer de son propre « ring » au réveil, et `/ready` renvoie alors 503. Correctif : `docker compose -f docker-compose.observability.yml restart loki`.
+
+## Captures d'écran automatiques (`scripts/captures.py`)
+
+Script Playwright (Python) qui génère du trafic sur le webmail, puis enregistre quatre captures dans `docs/captures/`. Fenêtre de 1600×900, capture pleine page.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r scripts/requirements-captures.txt
+.venv\Scripts\python -m playwright install chromium
+.venv\Scripts\python scripts/captures.py               # options : --sans-trafic, --tours N, --visible
+```
+
+| Étape | Ce que fait le script |
+|---|---|
+| Trafic | `--tours` parcours Roundcube complets (5 par défaut) : connexion, boîte de réception, rédaction, paramètres, carnet d'adresses, page 404, déconnexion avec jeton CSRF. Chaque parcours a son propre contexte de navigateur, pour ne pas toucher à la session Grafana. |
+| 1. Prometheus | Page `/targets`, après affichage des badges « UP ». |
+| 2. Loki | Une **visite fraîche** de Roundcube est faite d'abord : sinon, les sondes blackbox (toutes les 15 s) occupent le haut de la liste. Puis : requête `{service="traefik", log_type="access"}`, une rangée par log, volume replié, et dépliage d'une ligne de navigation Roundcube en **200** (ni sonde, ni requête AJAX interrompue en 499) pour montrer le lien « Voir la trace ». |
+| 3. Tempo | Le `trace_id` est lu dans l'URL ouverte par « Voir la trace », puis la trace est affichée seule : c'est bien la trace de la ligne dépliée. |
+| 4. Service Graph | Fenêtre de 5 minutes ; défilement jusqu'au graphe de nœuds une fois le nœud `roundcube` affiché. |
+
+En cas d'échec, l'état de la page est enregistré dans `docs/captures/erreur.png` (fichier non versionné).

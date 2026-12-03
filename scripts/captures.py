@@ -1,0 +1,250 @@
+"""Captures d'écran automatiques de la plateforme d'observabilité (Playwright).
+
+Produit, dans docs/captures/ (fenêtre 1600x900, capture pleine page) :
+  01-prometheus-targets.png       Cibles Prometheus
+  02-grafana-loki-logs-acces.png  Logs d'accès Traefik dans Loki, une ligne dépliée (lien vers la trace)
+  03-grafana-tempo-trace.png      La trace Tempo correspondant à cette ligne
+  04-grafana-service-graph.png    Graphe de services Tempo
+
+Prérequis : les piles app et observability sont démarrées, fichier .env présent.
+Utilisation (depuis la racine du dépôt) :
+  .venv\\Scripts\\python scripts/captures.py              # génère du trafic puis capture
+  .venv\\Scripts\\python scripts/captures.py --sans-trafic
+  .venv\\Scripts\\python scripts/captures.py --visible    # navigateur affiché (débogage)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from playwright.sync_api import Page, TimeoutError as PWTimeout, sync_playwright
+
+RACINE = Path(__file__).resolve().parent.parent
+SORTIE = RACINE / "docs" / "captures"
+LARGEUR, HAUTEUR = 1600, 900
+
+WEBMAIL = "http://localhost:8080"
+GRAFANA = "http://127.0.0.1:3000"
+PROMETHEUS = "http://127.0.0.1:9090"
+
+REQUETE_LOKI = '{service="traefik", log_type="access"}'
+
+
+def lire_env() -> dict[str, str]:
+    """Lit le fichier .env (format CLE=valeur) sans dépendance externe."""
+    fichier = RACINE / ".env"
+    if not fichier.exists():
+        sys.exit("Fichier .env introuvable : copier .env.example en .env.")
+    valeurs = {}
+    for ligne in fichier.read_text(encoding="utf-8").splitlines():
+        ligne = ligne.strip()
+        if ligne and not ligne.startswith("#") and "=" in ligne:
+            cle, val = ligne.split("=", 1)
+            valeurs[cle.strip()] = val.strip()
+    return valeurs
+
+
+def url_explore(datasource_type: str, uid: str, requete: dict, depuis: str = "now-30m") -> str:
+    """Construit l'URL d'un volet Explore de Grafana (format « panes »)."""
+    volet = {
+        "a": {
+            "datasource": uid,
+            "queries": [{"refId": "A", "datasource": {"type": datasource_type, "uid": uid}, **requete}],
+            "range": {"from": depuis, "to": "now"},
+        }
+    }
+    panes = urllib.parse.quote(json.dumps(volet, separators=(",", ":")))
+    return f"{GRAFANA}/explore?schemaVersion=1&orgId=1&panes={panes}"
+
+
+def capturer(page: Page, nom: str) -> Path:
+    chemin = SORTIE / nom
+    page.screenshot(path=str(chemin), full_page=True)
+    print(f"  -> {chemin.relative_to(RACINE)} ({chemin.stat().st_size // 1024} Kio)")
+    return chemin
+
+
+# ------------------------------------------------------------------ trafic
+def generer_trafic(navigateur, env: dict[str, str], tours: int) -> None:
+    """Parcours utilisateur réel dans Roundcube : connexion, boîte de réception,
+    rédaction, paramètres, carnet d'adresses, une page 404, déconnexion.
+    Chaque parcours utilise son propre contexte de navigateur (cookies séparés),
+    pour ne pas toucher à la session Grafana."""
+    utilisateur = f"{env['TEST_USER_LOGIN']}@{env['MAIL_DOMAIN']}"
+    for i in range(tours):
+        contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
+        page = contexte.new_page()
+        page.goto(WEBMAIL + "/")
+        page.fill("#rcmloginuser", utilisateur)
+        page.fill("#rcmloginpwd", env["TEST_USER_PASSWORD"])
+        page.click("#rcmloginsubmit")
+        page.wait_for_url(re.compile(r"_task=mail"), timeout=15000)
+        page.wait_for_load_state("networkidle")
+        for chemin in ("/?_task=mail&_action=compose", "/?_task=settings", "/?_task=addressbook", "/?_task=mail&_mbox=INBOX"):
+            page.goto(WEBMAIL + chemin)
+            page.wait_for_load_state("networkidle")
+        page.goto(WEBMAIL + f"/page-inexistante-{i}")
+        page.goto(WEBMAIL + "/?_task=mail&_mbox=INBOX")
+        # Déconnexion par le lien de l'interface : il porte le jeton CSRF
+        # (un simple GET /?_task=logout sans jeton est refusé en 403).
+        lien = page.locator("a.logout").first.get_attribute("href")
+        page.goto(urllib.parse.urljoin(WEBMAIL + "/", lien))
+        contexte.close()
+        print(f"  tour {i + 1}/{tours} terminé")
+
+
+# ------------------------------------------------------------------ Grafana
+def connexion_grafana(page: Page, env: dict[str, str]) -> None:
+    page.goto(GRAFANA + "/login")
+    page.fill("input[name='user']", env["GRAFANA_ADMIN_USER"])
+    page.fill("input[name='password']", env["GRAFANA_ADMIN_PASSWORD"])
+    page.click("button[type='submit']")
+    page.wait_for_url(lambda u: "/login" not in u, timeout=15000)
+
+
+def capture_prometheus(page: Page) -> None:
+    page.goto(PROMETHEUS + "/targets")
+    # L'interface interroge le serveur en continu : pas de « networkidle », on attend
+    # que la dernière cible (traefik, ordre alphabétique) et ses badges soient affichés.
+    page.get_by_text("traefik:8082").first.wait_for(timeout=20000)
+    page.get_by_text(re.compile(r"^up$", re.I)).last.wait_for(timeout=20000)
+    page.wait_for_timeout(1000)
+    capturer(page, "01-prometheus-targets.png")
+
+
+def visite_fraiche(navigateur, env: dict[str, str]) -> None:
+    """Une visite Roundcube juste avant la capture Loki : blackbox sonde Traefik
+    toutes les 15 s, sans cela les lignes les plus récentes seraient des sondes."""
+    generer_trafic(navigateur, env, 1)
+    # Attendre que Loki ait reçu la visite (Alloy envoie en quelques secondes).
+    requete = '{service="traefik", log_type="access"} |= "_task=mail"'
+    for _ in range(30):
+        params = urllib.parse.urlencode({"query": requete, "limit": 1, "start": str(int((time.time() - 60) * 1e9))})
+        with urllib.request.urlopen(f"http://127.0.0.1:3100/loki/api/v1/query_range?{params}") as rep:
+            if json.load(rep)["data"]["result"]:
+                return
+        time.sleep(1)
+
+
+def preparer_explore(page: Page) -> None:
+    """Ferme le menu de navigation de Grafana pour élargir la zone utile."""
+    menu = page.locator("[aria-label='Fermer le menu']")
+    if menu.count() and menu.first.is_visible():
+        menu.first.click()
+
+
+def capture_loki(page: Page) -> str:
+    """Capture les logs d'accès avec une ligne de navigation Roundcube dépliée ;
+    renvoie le trace_id de cette ligne."""
+    page.goto(url_explore("loki", "loki", {"expr": REQUETE_LOKI, "queryType": "range"}, depuis="now-15m"))
+    page.get_by_text("DownstreamStatus").first.wait_for(timeout=30000)
+    preparer_explore(page)
+    # Une rangée par log, sans retour à la ligne : plusieurs logs restent visibles
+    # au-dessus et au-dessous de la ligne dépliée.
+    page.locator("[aria-label='Configurer le retour à la ligne']").click()
+    page.get_by_text("Désactiver le retour à la ligne", exact=True).click()
+    # Histogramme « Volume des journaux » replié pour gagner de la hauteur.
+    volume = page.get_by_role("button", name=re.compile("Volume des journaux"))
+    if volume.count():
+        volume.first.click()
+    page.wait_for_timeout(800)
+
+    # Une requête de navigation Roundcube réussie (200), pas une sonde blackbox
+    # ni une requête AJAX interrompue par le navigateur (499).
+    ligne = page.locator(".log-line-body").filter(
+        has_text=re.compile(r'"DownstreamStatus":200,.*_task=mail')).first
+    ligne.wait_for(timeout=15000)
+    ligne.click()
+    lien = page.get_by_text("Voir la trace").first
+    lien.wait_for(timeout=15000)
+    # Remonter en haut (requête visible), puis défiler juste assez pour le lien.
+    page.evaluate("""() => document.querySelectorAll('*').forEach(e => {
+        if (e.scrollHeight > e.clientHeight + 5 && getComputedStyle(e).overflowY.match(/auto|scroll/)) e.scrollTop = 0; })""")
+    lien.evaluate("e => e.scrollIntoView({block: 'nearest', inline: 'start'})")
+    # Les rangées sans retour à la ligne débordent : on annule tout défilement
+    # horizontal pour garder l'horodatage et le début du log visibles.
+    page.evaluate("""() => document.querySelectorAll('*').forEach(e => { if (e.scrollLeft) e.scrollLeft = 0; })""")
+    page.wait_for_timeout(800)
+    capturer(page, "02-grafana-loki-logs-acces.png")
+
+    # trace_id de la ligne dépliée : lu dans le lien « Voir la trace »
+    lien.click()
+    page.wait_for_url(re.compile(r"panes=.*tempo", re.S), timeout=15000)
+    etat = urllib.parse.unquote(urllib.parse.urlparse(page.url).query)
+    m = re.search(r'"query":"([0-9a-f]{16,32})"', etat)
+    if not m:
+        raise RuntimeError("trace_id introuvable dans l'URL après le clic sur « Voir la trace »")
+    return m.group(1)
+
+
+def capture_trace(page: Page, trace_id: str) -> None:
+    page.goto(url_explore("tempo", "tempo", {"queryType": "traceql", "query": trace_id}, depuis="now-1h"))
+    preparer_explore(page)
+    page.get_by_text("ReverseProxy").first.wait_for(timeout=30000)
+    page.wait_for_timeout(800)
+    capturer(page, "03-grafana-tempo-trace.png")
+
+
+def capture_service_graph(page: Page) -> None:
+    # Fenêtre courte : seules les relations actuelles entre services apparaissent.
+    page.goto(url_explore("tempo", "tempo", {"queryType": "serviceMap"}, depuis="now-5m"))
+    preparer_explore(page)
+    noeud = page.get_by_text("roundcube", exact=True).first
+    noeud.wait_for(state="attached", timeout=30000)
+    page.wait_for_timeout(2500)   # stabilisation de la disposition du graphe
+    # Le tableau des débits occupe le haut de l'écran : on fait défiler jusqu'au
+    # graphe de nœuds pour qu'il soit entièrement visible.
+    page.get_by_text("Graphique de nœud", exact=True).last.evaluate(
+        "e => e.scrollIntoView({block: 'start'})")
+    page.wait_for_timeout(800)
+    capturer(page, "04-grafana-service-graph.png")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--sans-trafic", action="store_true", help="ne pas générer de trafic avant les captures")
+    parser.add_argument("--tours", type=int, default=5, help="nombre de parcours utilisateur (défaut : 5)")
+    parser.add_argument("--attente", type=int, default=30, help="secondes d'attente après le trafic (défaut : 30)")
+    parser.add_argument("--visible", action="store_true", help="afficher le navigateur")
+    args = parser.parse_args()
+
+    env = lire_env()
+    SORTIE.mkdir(parents=True, exist_ok=True)
+
+    with sync_playwright() as p:
+        navigateur = p.chromium.launch(headless=not args.visible)
+        contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
+        page = contexte.new_page()
+        page.set_default_timeout(20000)
+
+        if not args.sans_trafic:
+            print(f"Génération de trafic sur le webmail ({args.tours} parcours)…")
+            generer_trafic(navigateur, env, args.tours)
+            print(f"Attente de {args.attente} s (collecte Prometheus, ingestion Loki et Tempo)…")
+            time.sleep(args.attente)
+
+        print("Captures :")
+        try:
+            capture_prometheus(page)
+            connexion_grafana(page, env)
+            visite_fraiche(navigateur, env)
+            trace_id = capture_loki(page)
+            print(f"  trace_id de la ligne dépliée : {trace_id}")
+            capture_trace(page, trace_id)
+            capture_service_graph(page)
+        except PWTimeout as exc:
+            page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
+            sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")
+        finally:
+            navigateur.close()
+
+
+if __name__ == "__main__":
+    main()

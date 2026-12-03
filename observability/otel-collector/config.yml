@@ -17,6 +17,13 @@ processors:
     limit_mib: 256
     spike_limit_mib: 64
   batch: {}
+  # Traefik ne renseigne pas peer.service sur ses spans clients (appel à Roundcube).
+  # On le déduit de server.address : Tempo crée alors le nœud « roundcube » dans le
+  # graphe de services, sans renommer le client des spans racines (« user »).
+  transform/peer_service:
+    error_mode: ignore
+    trace_statements:
+      - set(span.attributes["peer.service"], span.attributes["server.address"]) where span.kind == SPAN_KIND_CLIENT and span.attributes["server.address"] != nil and span.attributes["peer.service"] == nil
   resource:
     attributes:
       - key: deployment.environment
@@ -38,7 +45,7 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, resource, batch]
+      processors: [memory_limiter, transform/peer_service, resource, batch]
       exporters: [otlp/tempo]
   telemetry:
     metrics:

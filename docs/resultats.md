@@ -43,3 +43,30 @@ Problèmes rencontrés et corrigés :
 | Alloy n'envoyait aucun log | `docker-socket-proxy` refusait `GET /networks` (403), utilisé par la découverte Docker | `NETWORKS=1` (lecture seule) |
 | cAdvisor ne voyait aucun conteneur | Le module Docker de cAdvisor interroge aussi containerd par socket Unix, que le proxy ne relaie pas | Montage direct de `/var/run` en lecture seule (risque accepté, voir l'architecture) |
 | Loki bloqué en 503 | Pause de la VM Docker : Loki s'est retiré de son « ring » | Redémarrage de Loki ; healthcheck Docker supprimé (image sans shell), remplacé par une sonde blackbox |
+
+### Captures d'écran
+
+Générées par `scripts/captures.py` (voir `configurations.md`).
+
+**1. Cibles Prometheus** : les 18 cibles sont UP (application, infrastructure, sondes blackbox HTTP et TCP, pile d'observabilité).
+
+![Cibles Prometheus](captures/01-prometheus-targets.png)
+
+**2. Logs d'accès Traefik dans Loki** : requête `{service="traefik", log_type="access"}`. Une requête de navigation Roundcube (`GET /?_task=mail…`, statut 200) est dépliée ; la section « Liens » propose **Voir la trace**, construit à partir de la métadonnée `trace_id`.
+
+![Logs d'accès dans Loki](captures/02-grafana-loki-logs-acces.png)
+
+**3. Trace correspondante dans Tempo** : ouverte depuis le lien précédent (même `trace_id`). Span serveur `traefik GET`, puis span client `ReverseProxy` vers `roundcube`.
+
+![Trace Tempo](captures/03-grafana-tempo-trace.png)
+
+**4. Graphe de services** : `user → traefik → roundcube`, avec latence moyenne et débit par nœud. Roundcube n'est pas instrumenté : c'est un nœud virtuel, déduit de `peer.service` sur le span client de Traefik.
+
+![Graphe de services](captures/04-grafana-service-graph.png)
+
+Corrections faites pendant la réalisation des captures :
+
+| Problème | Correction |
+|---|---|
+| Le graphe de services ne montrait que `user → traefik` | `transform/peer_service` dans l'OTel Collector (`peer.service` ← `server.address` sur les spans clients) |
+| Un premier essai (ajouter `server.address` aux `peer_attributes` de Tempo) renommait le client racine en `localhost:8080` ou `traefik:80` | Annulé au profit de la règle du collecteur |

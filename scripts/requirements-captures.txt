@@ -1,0 +1,6 @@
+# Dépendances de scripts/captures.py
+# Installation :
+#   python -m venv .venv
+#   .venv\Scripts\python -m pip install -r scripts/requirements-captures.txt
+#   .venv\Scripts\python -m playwright install chromium
+playwright==1.65.3
