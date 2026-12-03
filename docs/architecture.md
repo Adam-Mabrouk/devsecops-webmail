@@ -108,3 +108,15 @@ Choix de mise en œuvre :
 - **blackbox_exporter** sonde le parcours utilisateur (`http://traefik/`), Roundcube en direct (pour distinguer une panne du proxy d'une panne de l'application), ainsi que SMTP, IMAP et PostgreSQL en TCP.
 - **Corrélation des trois signaux dans Grafana** : un log d'accès renvoie vers sa trace (champ dérivé `trace_id`), une trace renvoie vers les logs du même service, et les exemplars Prometheus renvoient vers les traces.
 - **Exposition minimale** : seul le webmail (8080) est publié sur toutes les interfaces. Les outils d'administration (Grafana, Prometheus, Alertmanager, Loki, Tempo, tableau de bord Traefik) ne le sont que sur `127.0.0.1`.
+
+### Tableaux de bord (phase 4)
+
+- **Trois points de vue** sur une seule plateforme :
+  - *Infrastructure* : l'exploitant voit si les machines et les conteneurs tiennent ;
+  - *Application* : l'équipe produit voit l'expérience des utilisateurs ;
+  - *Sécurité* : l'équipe sécurité voit les vulnérabilités issues de la CI/CD **et** les attaques observées en production.
+
+  Ce dernier tableau est le point de rencontre des deux moitiés du projet.
+- **Dashboards as code** : les JSON sont générés par `scripts/generer_dashboards.py` et versionnés. Toute modification passe par Git, donc par la revue et par la pipeline, comme le reste du code.
+- **Les logs deviennent des métriques** : Alloy transforme les lignes de connexion Roundcube en compteur Prometheus (pour les alertes, phase 5) et en flux Loki indexés (pour l'analyse par IP et par compte). L'IP réelle vient de `X-Forwarded-For`, posé par Traefik : la confiance repose sur le reverse proxy, qui écrase cet en-tête s'il est envoyé par le client.
+- **Contrat de métriques** : les panneaux de vulnérabilités sont définis **avant** leurs sources (`security_findings`, `security_pipeline_status`). Les phases 6 à 9 n'auront qu'à produire ces métriques, sans toucher aux tableaux de bord.

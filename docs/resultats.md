@@ -70,3 +70,47 @@ Corrections faites pendant la réalisation des captures :
 |---|---|
 | Le graphe de services ne montrait que `user → traefik` | `transform/peer_service` dans l'OTel Collector (`peer.service` ← `server.address` sur les spans clients) |
 | Un premier essai (ajouter `server.address` aux `peer_attributes` de Tempo) renommait le client racine en `localhost:8080` ou `traefik:80` | Annulé au profit de la règle du collecteur |
+
+## Phase 4 — Tableaux de bord
+
+Trafic généré pour la vérification :
+
+- parcours Roundcube complets dans un navigateur (Playwright) ;
+- une connexion échouée par parcours, depuis l'hôte (`172.30.0.1`) ;
+- quatre connexions échouées depuis un conteneur jetable du réseau `webmail-net` (`172.30.0.17`, comptes `admin`, `root`, `test`, `postmaster`), pour vérifier la ventilation par IP.
+
+Chaque requête des trois tableaux de bord a ensuite été exécutée sur Prometheus et Loki : **50 requêtes renvoient des données**, et les 7 requêtes de vulnérabilités et de pipeline sont vides, comme attendu (phases 6 à 9).
+
+| Vérification | Résultat |
+|---|---|
+| Dossier Grafana | « DevSecOps Webmail » : Infrastructure, Application, Sécurité |
+| État des services | 13 jobs Prometheus UP, 7 sondes UP |
+| Conteneurs (cAdvisor) | 15 services : CPU, mémoire et réseau ; E/S disque pour 10 services |
+| Trafic Traefik | Environ 1 req/s pendant les parcours ; latence p95 de 244 ms ; 0 % de 5xx |
+| Connexions Roundcube | 15 réussies, 15 échouées sur l'heure (compteur Alloy) |
+| Échecs par IP (Loki) | `172.30.0.1` : 12, `172.30.0.17` : 4 ; comptes visés : admin, test, postmaster, root |
+| Vulnérabilités et pipeline | « Pas encore de données », fond neutre |
+
+### Captures
+
+**Infrastructure**
+
+![Tableau de bord Infrastructure](captures/05-dashboard-infrastructure.png)
+
+**Application**
+
+![Tableau de bord Application](captures/06-dashboard-application.png)
+
+**Sécurité**
+
+![Tableau de bord Sécurité](captures/07-dashboard-securite.png)
+
+Problèmes rencontrés et corrigés :
+
+| Problème | Cause | Correction |
+|---|---|---|
+| Courbe des connexions à 0 alors que le total était à 8/9 | Intervalle `1m` placé dans `fieldConfig` au lieu du panneau : fenêtres `increase` trop courtes | `interval` au niveau du panneau |
+| Une seule barre, sans nom, pour les échecs par IP | Loki renvoie les requêtes instantanées sous forme de tableau | `reduceOptions.values = true` (une barre par ligne) |
+| « Pas encore de données » sur fond vert ou rouge | Couleur de base des seuils appliquée en l'absence de valeur | Base transparente, couleurs à partir de 0 |
+| Noms des sondes illisibles (URL) | Le nom de la sonde était l'URL | Label `cible` dans `prometheus.yml` et taille de texte fixe |
+| Taux de 4xx gonflé par le script | Déconnexion par GET sans jeton CSRF (403) et appels AJAX interrompus (499) | Clic sur le lien de déconnexion ; attente de fin des appels réseau |

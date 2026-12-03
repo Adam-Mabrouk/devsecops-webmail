@@ -48,6 +48,8 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 │   ├── zap/                  # rules.tsv, contexte ZAP
 │   └── policy.yml            # seuils de la politique de blocage
 ├── scripts/
+│   ├── generer_dashboards.py # dashboards Grafana « as code » (génère observability/grafana/dashboards/*.json)
+│   ├── captures.py           # captures d'écran Playwright pour docs/captures/
 │   ├── security_gate.py
 │   └── upload_defectdojo.py
 ├── traefik/                  # traefik.yml (statique), dynamic.yml (routage vers Roundcube)
@@ -92,6 +94,8 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 - Mettre à jour `docs/` au fil de l'eau.
 - Ordre de démarrage : `docker-compose.app.yml` d'abord (il crée le réseau `webmail-net`, sous-réseau 172.30.0.0/24, Traefik en 172.30.0.10), puis `docker-compose.observability.yml`.
 - Publier les interfaces d'administration sur `127.0.0.1` uniquement ; seul le webmail (8080) est exposé.
+- Ne jamais modifier les JSON de dashboards à la main : modifier `scripts/generer_dashboards.py` puis le relancer.
+- Métriques de sécurité attendues par le dashboard Sécurité (phases 6 à 9) : `security_findings{severity,tool}`, `security_pipeline_status{workflow}`, `security_pipeline_last_run_timestamp_seconds{workflow}`.
 
 ## GitHub
 - Dépôt privé `Adam-Mabrouk/devsecops-webmail`, branche principale `main`.

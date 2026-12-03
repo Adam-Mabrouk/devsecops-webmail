@@ -85,7 +85,7 @@ services:
       - --housekeeping_interval=15s
       - --store_container_labels=false
       - --whitelisted_container_labels=com.docker.compose.service,com.docker.compose.project
-      - --disable_metrics=percpu,sched,tcp,udp,disk,diskIO,hugetlb,referenced_memory,cpu_topology,resctrl
+      - --disable_metrics=percpu,sched,tcp,udp,disk,hugetlb,referenced_memory,cpu_topology,resctrl   # diskIO conservé : E/S disque par conteneur
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro          # sockets Docker et containerd

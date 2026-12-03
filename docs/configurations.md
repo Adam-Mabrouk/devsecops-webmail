@@ -154,3 +154,48 @@ python -m venv .venv
 | 4. Service Graph | Fenêtre de 5 minutes ; défilement jusqu'au graphe de nœuds une fois le nœud `roundcube` affiché. |
 
 En cas d'échec, l'état de la page est enregistré dans `docs/captures/erreur.png` (fichier non versionné).
+
+## Phase 4 — Tableaux de bord
+
+### Dashboards as code (`scripts/generer_dashboards.py`)
+
+Les trois tableaux de bord sont **générés** par un script Python, dans `observability/grafana/dashboards/*.json`. Grafana les charge automatiquement dans le dossier « DevSecOps Webmail » (fournisseur `dashboards.yml`, relecture toutes les 30 s). Ils ne sont pas modifiables depuis l'interface (`editable: false`, `allowUiUpdates: false`) : la source de vérité est le dépôt Git.
+
+```powershell
+python scripts/generer_dashboards.py     # régénère les 3 JSON ; Grafana les recharge en moins de 30 s
+```
+
+| Tableau de bord | UID | Contenu |
+|---|---|---|
+| Infrastructure | `dsw-infrastructure` | État UP/DOWN des 13 jobs Prometheus et des 7 sondes ; hôte (VM WSL2) : CPU, mémoire, disque Docker `/var/lib`, réseau `eth0`, E/S disque ; par conteneur (cAdvisor, variable `$service`) : CPU, mémoire, réseau, E/S disque. |
+| Application | `dsw-application` | Requêtes/s, latence p50/p95/p99, taux 4xx/5xx (Traefik) ; disponibilité sur la période et état des sondes ; connexions Roundcube réussies/échouées ; logs d'accès lisibles avec lien vers les traces Tempo. |
+| Sécurité | `dsw-securite` | Vulnérabilités par sévérité et par outil, statut et date de la dernière pipeline (« Pas encore de données » jusqu'aux phases 6 à 9) ; connexions échouées (total, IP distinctes, par IP, par compte, dans le temps, détail) ; réponses 4xx par IP et 401/403/404. |
+
+Les trois tableaux sont reliés par des liens en haut de page (tag `devsecops-webmail`). Période par défaut : 1 heure, actualisation toutes les 30 s.
+
+### Contrat des métriques de sécurité (phases 6 à 9)
+
+Les panneaux de vulnérabilités sont prêts et attendent ces métriques, qui seront produites à partir de DefectDojo et de la pipeline :
+
+| Métrique | Type | Labels | Sens |
+|---|---|---|---|
+| `security_findings` | jauge | `severity` (`critical`, `high`, `medium`, `low`), `tool` (`semgrep`, `trivy`, `gitleaks`, `zap`) | Vulnérabilités actives |
+| `security_pipeline_status` | jauge | `workflow` | 1 = succès, 0 = échec (bloquée par la politique) |
+| `security_pipeline_last_run_timestamp_seconds` | jauge | `workflow` | Horodatage Unix de la dernière exécution |
+
+Sans données, ces panneaux restent **neutres** (fond transparent) : un vert laisserait croire qu'il n'y a aucune vulnérabilité, un rouge qu'il y a un échec.
+
+### Connexions Roundcube (Alloy)
+
+Un nouvel étage `stage.match` dans `observability/alloy/config.alloy` traite les lignes `Successful login for …` et `Failed login for …` de Roundcube :
+
+- labels `event="login"` et `result="success|failure"` (faible cardinalité) ;
+- métadonnées structurées `client_ip` et `user` (forte cardinalité) ;
+- `client_ip` est l'IP réelle du client, lue dans `X-Forwarded-For`. Cet en-tête est fiable : Traefik écrase celui envoyé par le client. Roundcube, lui, voit l'IP de Traefik ;
+- compteur Prometheus `loki_process_custom_roundcube_logins_total{result}` exposé par Alloy (`max_idle_duration = 24h`). Il sera aussi utilisé par les alertes de la phase 5.
+
+### Autres modifications
+
+- **Prometheus** : chaque sonde blackbox porte un label `cible` lisible (« Webmail (via Traefik) », « SMTP (GreenMail) », « PostgreSQL »…), utilisé par les tableaux de bord et, en phase 5, par les alertes.
+- **cAdvisor** : les métriques `diskIO` sont réactivées (`container_fs_reads_bytes_total`, `container_fs_writes_bytes_total`) pour le panneau « disque par conteneur ». `disk` (taille des systèmes de fichiers) reste désactivé : coûteux et peu fiable sous Docker Desktop.
+- **`scripts/captures.py`** : chaque parcours de trafic commence par une connexion échouée (comptes `admin`, `root`, `postmaster`, `test` à tour de rôle). La déconnexion se fait par un clic sur le lien, qui porte le jeton CSRF (un GET sans jeton était refusé en 403). Trois captures de tableaux de bord sont ajoutées, en mode kiosque, sur 1600 px de large et toute la hauteur du contenu.

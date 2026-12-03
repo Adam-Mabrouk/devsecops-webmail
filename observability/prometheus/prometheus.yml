@@ -31,16 +31,20 @@ scrape_configs:
       - targets: ["cadvisor:8080"]
 
   # --- Sondes de disponibilité (blackbox_exporter) ---
+  # Le label « cible » donne un nom lisible à chaque sonde (tableaux de bord, alertes).
   - job_name: blackbox-http
     metrics_path: /probe
     params:
       module: [http_2xx]
     static_configs:
-      - targets:
-          - http://traefik:80/        # parcours utilisateur réel (via le reverse proxy)
-          - http://roundcube:80/      # Roundcube en direct (isole une panne de Traefik)
-          - http://loki:3100/ready    # Loki prêt à recevoir des logs (image sans healthcheck)
-          - http://tempo:3200/ready   # Tempo prêt à recevoir des traces
+      - targets: [http://traefik:80/]      # parcours utilisateur réel (via le reverse proxy)
+        labels: {cible: "Webmail (via Traefik)"}
+      - targets: [http://roundcube:80/]    # Roundcube en direct (isole une panne de Traefik)
+        labels: {cible: "Roundcube (direct)"}
+      - targets: [http://loki:3100/ready]  # Loki prêt à recevoir des logs (image sans healthcheck)
+        labels: {cible: "Loki"}
+      - targets: [http://tempo:3200/ready] # Tempo prêt à recevoir des traces
+        labels: {cible: "Tempo"}
     relabel_configs: &blackbox_relabel
       - source_labels: [__address__]
         target_label: __param_target
@@ -54,10 +58,12 @@ scrape_configs:
     params:
       module: [tcp_connect]
     static_configs:
-      - targets:
-          - mailserver:3025   # SMTP
-          - mailserver:3143   # IMAP
-          - db:5432           # PostgreSQL
+      - targets: [mailserver:3025]
+        labels: {cible: "SMTP (GreenMail)"}
+      - targets: [mailserver:3143]
+        labels: {cible: "IMAP (GreenMail)"}
+      - targets: [db:5432]
+        labels: {cible: "PostgreSQL"}
     relabel_configs: *blackbox_relabel
 
   # --- Pile d'observabilité elle-même ---

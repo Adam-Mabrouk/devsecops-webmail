@@ -5,6 +5,9 @@ Produit, dans docs/captures/ (fenêtre 1600x900, capture pleine page) :
   02-grafana-loki-logs-acces.png  Logs d'accès Traefik dans Loki, une ligne dépliée (lien vers la trace)
   03-grafana-tempo-trace.png      La trace Tempo correspondant à cette ligne
   04-grafana-service-graph.png    Graphe de services Tempo
+  05-dashboard-infrastructure.png Tableau de bord Infrastructure (hauteur complète)
+  06-dashboard-application.png    Tableau de bord Application (hauteur complète)
+  07-dashboard-securite.png       Tableau de bord Sécurité (hauteur complète)
 
 Prérequis : les piles app et observability sont démarrées, fichier .env présent.
 Utilisation (depuis la racine du dépôt) :
@@ -35,6 +38,13 @@ GRAFANA = "http://127.0.0.1:3000"
 PROMETHEUS = "http://127.0.0.1:9090"
 
 REQUETE_LOKI = '{service="traefik", log_type="access"}'
+
+TABLEAUX = (("dsw-infrastructure", "05-dashboard-infrastructure.png"),
+            ("dsw-application", "06-dashboard-application.png"),
+            ("dsw-securite", "07-dashboard-securite.png"))
+
+# Comptes visés par les tentatives de connexion échouées simulées.
+COMPTES_ESSAYES = ("admin", "root", "postmaster", "test")
 
 
 def lire_env() -> dict[str, str]:
@@ -73,14 +83,23 @@ def capturer(page: Page, nom: str) -> Path:
 
 # ------------------------------------------------------------------ trafic
 def generer_trafic(navigateur, env: dict[str, str], tours: int) -> None:
-    """Parcours utilisateur réel dans Roundcube : connexion, boîte de réception,
-    rédaction, paramètres, carnet d'adresses, une page 404, déconnexion.
+    """Parcours utilisateur réel dans Roundcube : une tentative de connexion
+    échouée (mauvais mot de passe), puis connexion, boîte de réception, rédaction,
+    paramètres, carnet d'adresses, une page 404, déconnexion.
     Chaque parcours utilise son propre contexte de navigateur (cookies séparés),
     pour ne pas toucher à la session Grafana."""
     utilisateur = f"{env['TEST_USER_LOGIN']}@{env['MAIL_DOMAIN']}"
     for i in range(tours):
         contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
         page = contexte.new_page()
+        page.goto(WEBMAIL + "/")
+        # Connexion échouée (alimente le tableau de bord Sécurité).
+        compte = COMPTES_ESSAYES[i % len(COMPTES_ESSAYES)]
+        page.fill("#rcmloginuser", f"{compte}@{env['MAIL_DOMAIN']}")
+        page.fill("#rcmloginpwd", "mot-de-passe-invalide")
+        with page.expect_response(lambda r: "_task=login" in r.url and r.request.method == "POST"):
+            page.click("#rcmloginsubmit")
+        page.wait_for_load_state("networkidle")
         page.goto(WEBMAIL + "/")
         page.fill("#rcmloginuser", utilisateur)
         page.fill("#rcmloginpwd", env["TEST_USER_PASSWORD"])
@@ -92,10 +111,12 @@ def generer_trafic(navigateur, env: dict[str, str], tours: int) -> None:
             page.wait_for_load_state("networkidle")
         page.goto(WEBMAIL + f"/page-inexistante-{i}")
         page.goto(WEBMAIL + "/?_task=mail&_mbox=INBOX")
-        # Déconnexion par le lien de l'interface : il porte le jeton CSRF
-        # (un simple GET /?_task=logout sans jeton est refusé en 403).
-        lien = page.locator("a.logout").first.get_attribute("href")
-        page.goto(urllib.parse.urljoin(WEBMAIL + "/", lien))
+        page.wait_for_load_state("networkidle")   # sinon les appels AJAX en cours finissent en 499
+        # Déconnexion par un clic sur le lien : le JavaScript de Roundcube y ajoute
+        # le jeton CSRF (un GET /?_task=logout sans jeton est refusé en 403).
+        with page.expect_response(lambda r: "_task=logout" in r.url):
+            page.locator("a.logout").first.click()
+        page.wait_for_load_state("networkidle")
         contexte.close()
         print(f"  tour {i + 1}/{tours} terminé")
 
@@ -207,6 +228,25 @@ def capture_service_graph(page: Page) -> None:
     capturer(page, "04-grafana-service-graph.png")
 
 
+def capture_tableau(page: Page, uid: str, nom: str) -> None:
+    """Capture un tableau de bord sur toute sa hauteur : largeur 1600 px, hauteur
+    de la fenêtre portée à celle du contenu (Grafana fait défiler un conteneur
+    interne, une capture « pleine page » classique s'arrêterait à 900 px)."""
+    page.goto(f"{GRAFANA}/d/{uid}?orgId=1&from=now-1h&to=now&kiosk")
+    page.locator(".react-grid-layout, [data-testid='dashboard-grid']").first.wait_for(timeout=30000)
+    page.wait_for_timeout(2000)
+    hauteur = page.evaluate("""() => Math.max(document.documentElement.scrollHeight,
+        ...[...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 5
+            && getComputedStyle(e).overflowY.match(/auto|scroll/)).map(e => e.scrollHeight + e.getBoundingClientRect().top))""")
+    page.set_viewport_size({"width": LARGEUR, "height": int(hauteur) + 20})
+    # Tous les panneaux sont maintenant visibles : attendre la fin de leurs requêtes.
+    page.wait_for_timeout(1500)
+    page.locator("[aria-label='Panel loading bar']").first.wait_for(state="detached", timeout=30000)
+    page.wait_for_timeout(2500)
+    capturer(page, nom)
+    page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sans-trafic", action="store_true", help="ne pas générer de trafic avant les captures")
@@ -239,6 +279,8 @@ def main() -> None:
             print(f"  trace_id de la ligne dépliée : {trace_id}")
             capture_trace(page, trace_id)
             capture_service_graph(page)
+            for uid, nom in TABLEAUX:
+                capture_tableau(page, uid, nom)
         except PWTimeout as exc:
             page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
             sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")

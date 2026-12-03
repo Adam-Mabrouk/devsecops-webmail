@@ -61,6 +61,48 @@ loki.process "traitement" {
     }
   }
 
+  // Connexions Roundcube (log_logins = true) :
+  //   « Successful login for <user> (ID: n) from <ip> (X-Real-IP: ..,X-Forwarded-For: <ip réelle>) in session .. »
+  //   « Failed login for <user> from <ip> (X-Real-IP: ..,X-Forwarded-For: <ip réelle>) in session .. »
+  // <ip> est celle de Traefik ; l'IP réelle du client est dans X-Forwarded-For
+  // (fiable : Traefik écrase cet en-tête s'il vient du client).
+  stage.match {
+    selector = "{service=\"roundcube\"} |~ \"(Successful|Failed) login for\""
+
+    stage.regex {
+      expression = "(?P<resultat>Successful|Failed) login for (?P<utilisateur>\\S+?)(?: \\(ID: \\d+\\))? from (?P<ip_directe>[0-9a-fA-F.:]+)(?: \\(X-Real-IP: [^,]*,X-Forwarded-For: (?P<ip_xff>[^,)\\s]+))?"
+    }
+    stage.template {
+      source   = "client_ip"
+      template = "{{ if .ip_xff }}{{ .ip_xff }}{{ else }}{{ .ip_directe }}{{ end }}"
+    }
+    stage.template {
+      source   = "result"
+      template = "{{ if eq .resultat \"Successful\" }}success{{ else }}failure{{ end }}"
+    }
+    stage.static_labels {
+      values = { event = "login" }
+    }
+    stage.labels {
+      values = { result = "" }
+    }
+    // IP et utilisateur : forte cardinalité -> métadonnées structurées, pas labels.
+    stage.structured_metadata {
+      values = { client_ip = "", user = "utilisateur" }
+    }
+    // Compteur Prometheus exposé par Alloy :
+    //   loki_process_custom_roundcube_logins_total{result="success|failure", ...}
+    stage.metrics {
+      metric.counter {
+        name              = "roundcube_logins_total"
+        description       = "Connexions Roundcube, par résultat"
+        match_all         = true
+        action            = "inc"
+        max_idle_duration = "24h"
+      }
+    }
+  }
+
   forward_to = [loki.write.loki.receiver]
 }
 
