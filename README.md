@@ -30,7 +30,20 @@ cd devsecops-webmail
 Copy-Item .env.example .env   # puis adapter les valeurs
 ```
 
-Les fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir ci-dessous).
+### Lancer l'application (Roundcube)
+
+```powershell
+docker compose -f docker-compose.app.yml up -d --build --wait
+docker compose -f docker-compose.app.yml ps     # les 3 services doivent être « healthy »
+```
+
+- Webmail : http://localhost:8080
+- Identifiants : `<TEST_USER_LOGIN>@<MAIL_DOMAIN>` / `<TEST_USER_PASSWORD>` (valeurs du fichier `.env`)
+- SMTP de test : `127.0.0.1:3025` ; IMAP de test : `127.0.0.1:3143`
+
+Arrêt : `docker compose -f docker-compose.app.yml down` (ajouter `-v` pour effacer la base et les mails).
+
+Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir ci-dessous).
 
 ## Arborescence
 
@@ -49,7 +62,7 @@ Les fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir ci-des
 | # | Phase | État |
 |---|---|---|
 | 1 | Initialisation (dépôt, arborescence, README, `.gitignore`) | ✅ |
-| 2 | Application (Roundcube + PostgreSQL + mail de test) | ⏳ |
+| 2 | Application (Roundcube + PostgreSQL + mail de test) | ✅ |
 | 3 | Pile d'observabilité | ⏳ |
 | 4 | Tableaux de bord | ⏳ |
 | 5 | Alertes | ⏳ |

@@ -1,0 +1,16 @@
+# Normalisation des fins de ligne : les fichiers lus dans les conteneurs Linux
+# (configurations, scripts) doivent rester en LF, même sous Windows.
+* text=auto eol=lf
+
+# Scripts Windows : CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Fichiers binaires
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
