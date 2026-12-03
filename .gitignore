@@ -1,0 +1,45 @@
+# --- Secrets et variables d'environnement (ne jamais commiter) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# --- Rapports générés par les outils de sécurité ---
+reports/
+*.sarif
+gitleaks-report.*
+semgrep-report.*
+trivy-report.*
+zap-report.*
+dependency-check-report.*
+
+# --- Résultats des tests de charge ---
+load-tests/k6/results/
+
+# --- Données persistantes locales des conteneurs ---
+data/
+volumes/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- Node / PHP (si utilisés) ---
+node_modules/
+vendor/
+
+# --- Éditeurs et système ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Fichiers locaux de Claude Code ---
+.claude/settings.local.json
