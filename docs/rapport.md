@@ -518,7 +518,22 @@ Les compteurs `security_findings{tool="zap"}` sont déjà écrits par la gate (`
 ![Rapport ZAP après corrections](captures/29-zap-rapport-apres-corrections.png)
 *Capture 29 — Rapport HTML ZAP, après corrections : la CSP absente, le cookie sans SameSite et la bannière ont disparu ; restent les trois faiblesses de la CSP imposées par Roundcube (acceptées) et des alertes informatives.*
 
-<!-- CAPTURES-GITHUB-PHASE-8 -->
+Pipeline sur GitHub (PR #6) : vraie capture de la page publique de l'exécution, et Job Summary reconstitué à partir du résumé réel produit par la gate (artefact `security-gate-dast`), car GitHub ne l'affiche qu'aux utilisateurs connectés :
+
+![Exécution DAST sur GitHub](captures/27-github-dast-execution.png)
+*Capture 27 — Exécution « Déploiement et DAST » de la PR #6 : déploiement + ZAP (≈ 4 min), puis gate DAST, toutes deux vertes ; artefacts `rapport-zap` (HTML, JSON, SARIF), `journaux-dast`, `security-gate-dast`.*
+
+![Job Summary de la gate DAST](captures/28-github-dast-job-summary.png)
+*Capture 28 — Job Summary de la gate DAST : 0 High, 3 Medium couverts par l'exception `csp-roundcube` (responsable, échéance 2027-06-02), décision « autorisée » (reconstitution).*
+
+Envoi SARIF : analyse « ZAP » acceptée par Code Scanning, **43 résultats** (catégorie `zap`), avec des emplacements lisibles (`dast/localhost_8080/_task=login`…). Pour une PR, ils sont rattachés à `refs/pull/6/head`, puisque c'est la tête de la PR qui est déployée. Après la fusion, l'exécution déclenchée sur `main` les rattache à la branche par défaut.
+
+Captures à prendre avec un compte connecté :
+
+| Fichier prévu | Page |
+|---|---|
+| `30-github-security-zap.png` | Onglet *Security* → *Code scanning*, filtre `tool:ZAP` (alertes DAST, après l'exécution sur `main`) |
+| `28-…` (remplacement) | Job Summary réel du job « Security gate DAST (ZAP) » |
 
 #### Difficultés
 

@@ -178,6 +178,8 @@ jobs:
           path: reports/rapport-zap
 
       - name: Application de la politique (profil dast + security/exceptions.yml)
+        env:
+          GATE_COMMIT: ${{ env.COMMIT }}   # commit déployé et attaqué (affiché dans le Job Summary)
         run: |
           python scripts/security_gate.py \
             --politique security/policy.yml \

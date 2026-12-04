@@ -243,6 +243,8 @@ Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (1
 | Effet dans Grafana | ForceBruteConnexion déclenchée, 2 573 connexions échouées, 3 060 réponses 4xx, 4xx jusqu'à 48,7 %, p95 440 ms, 0 % de 5xx, disponibilité 100 % |
 | Fonctionnement sous CSP | Liste, e-mail HTML, pièce jointe, rédaction, paramètres OK ; images distantes bloquées |
 | Actions destructives et déconnexion | 0 requête de ZAP vers `logout`, `delete`, `purge`, `expunge`, `move` |
+| Pipeline GitHub (PR #6) | « Déploiement et DAST » vert en ≈ 4 min 30 (ZAP code 0, session valide en fin de scan, gate autorisée) ; « Sécurité » vert |
+| Envoi SARIF ZAP | 1er essai refusé (schéma `http`) ; après `zap_sarif.py` : « Analysis upload status is complete », 43 résultats |
 
 ### Captures
 
@@ -255,3 +257,7 @@ Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (1
 ![Tableau de bord Application pendant l'attaque](captures/26-dashboard-application-attaque-zap.png)
 
 ![Rapport ZAP après corrections](captures/29-zap-rapport-apres-corrections.png)
+
+![Exécution DAST sur GitHub](captures/27-github-dast-execution.png)
+
+![Job Summary de la gate DAST](captures/28-github-dast-job-summary.png)
