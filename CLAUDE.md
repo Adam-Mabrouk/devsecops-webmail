@@ -92,6 +92,8 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 - Aucun vrai secret dans le dépôt : utiliser `.env` (ignoré par Git) + `.env.example`. Seule exception : le secret factice du scénario de démo, clairement marqué.
 - Le code vulnérable de démo doit rester isolé et marqué `# DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION`.
 - Mettre à jour `docs/` au fil de l'eau.
+- **Captures d'écran à chaque phase** : chaque phase se termine par des captures prouvant le résultat, enregistrées dans `docs/captures/` avec une numérotation continue (`NN-sujet.png`, sans réutiliser un numéro). Interfaces locales : `scripts/captures.py` (Playwright), à compléter plutôt qu'à faire à la main. GitHub (dépôt privé, pas de session dans Playwright) : rendu local fidèle des données de l'API (`gh api`), signalé comme tel dans la légende. Chaque capture est intégrée dans `docs/rapport.md` (et `docs/resultats.md`) avec une légende disant ce qu'elle prouve.
+- **Rapport** : `docs/rapport.md` est le rapport de projet consolidé (objectif, réalisation, résultats, captures, difficultés, par phase). Il est mis à jour à la fin de chaque phase, dans le même commit.
 - Ordre de démarrage : `docker-compose.app.yml` d'abord (il crée le réseau `webmail-net`, sous-réseau 172.30.0.0/24, Traefik en 172.30.0.10), puis `docker-compose.observability.yml`.
 - Publier les interfaces d'administration sur `127.0.0.1` uniquement ; seul le webmail (8080) est exposé.
 - Ne jamais modifier les JSON de dashboards à la main : modifier `scripts/generer_dashboards.py` puis le relancer.
