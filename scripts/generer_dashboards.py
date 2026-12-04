@@ -21,10 +21,13 @@ TAG = "devsecops-webmail"
 SVC = "container_label_com_docker_compose_service"
 TRAEFIK = 'service="roundcube@file"'
 
-# Contrat des métriques de sécurité, alimentées à partir des phases 6 à 9 :
-#   security_findings{severity="critical|high|medium|low", tool="semgrep|trivy|gitleaks|zap"}  (jauge)
-#   security_pipeline_status{workflow="..."}                    1 = succès, 0 = échec
-#   security_pipeline_last_run_timestamp_seconds{workflow="..."} horodatage Unix
+# Métriques de sécurité (phase 9, observability/security-exporter) :
+#   security_findings{severity="critical|high|medium|low|info", tool="gitleaks|semgrep|trivy-fs|trivy-image|zap"}
+#   security_findings_risk_accepted{tool}                        couvertes par une exception
+#   security_exceptions_active, security_exception_expiry_timestamp_seconds{reference, outils}
+#   security_pipeline_status{workflow}                           1 = succès, 0 = échec
+#   security_pipeline_last_run_timestamp_seconds{workflow}, security_pipeline_duration_seconds{workflow}
+#   security_exporter_source_up{source="defectdojo|exceptions|github"}
 PAS_ENCORE = "Pas encore de données"
 
 
@@ -438,33 +441,80 @@ def securite() -> Tableau:
 
     t.ligne("Alertes")
     t.alertes_actives()
-    t.ligne("Vulnérabilités (chaîne CI/CD, phases 6 à 9)")
+    t.ligne("Vulnérabilités actives (DefectDojo, branche main)")
     t.texte("À propos", 24, 3,
-            "Les panneaux de cette section seront alimentés à partir des phases 6 à 9 : rapports Semgrep, Trivy, "
-            "Gitleaks et ZAP importés dans **DefectDojo**, dont les compteurs sont exportés vers Prometheus "
-            "(`security_findings{severity, tool}`), et statut de la pipeline GitHub Actions "
-            "(`security_pipeline_status`). D'ici là, ils affichent « " + PAS_ENCORE + " ».")
+            "Rapports Gitleaks, Semgrep, Trivy et ZAP des dernières exécutions sur **main**, importés dans "
+            "[DefectDojo](http://127.0.0.1:8081) par `scripts/sync_defectdojo.py` (un engagement par pipeline, "
+            "un test par outil) puis exportés par `security-exporter`. **Actives** = ni doublon, ni corrigée, "
+            "ni couverte par une exception de `security/exceptions.yml` (acceptation de risque).")
     for nom, sev, couleur in (("Critiques", "critical", "dark-red"), ("Élevées", "high", "red"),
                               ("Moyennes", "medium", "orange"), ("Faibles", "low", "yellow")):
         t.stat(f"Vulnérabilités {nom.lower()}", 6, 4,
                [cible(f'sum(security_findings{{severity="{sev}"}})')],
                # base transparente : « pas de données » reste neutre (ni vert ni rouge)
                seuils_=((None, "transparent"), (0, "green"), (1, couleur)), sans_valeur=PAS_ENCORE,
-               decimales=0, description="Alimenté en phase 9 (DefectDojo).")
-    t.jauge_barres("Vulnérabilités par outil", 12, 7,
-                   [cible("sort_desc(sum by (tool) (security_findings))", "{{tool}}", instant=True)],
-                   seuils_=((None, "orange"),), sans_valeur=PAS_ENCORE,
-                   description="Alimenté à partir des phases 6 à 9 (Semgrep, Trivy, Gitleaks, ZAP).")
-    t.stat("Statut de la dernière pipeline", 6, 7,
+               decimales=0, description="Vulnérabilités actives dans DefectDojo, tous outils confondus.")
+    t.jauge_barres("Vulnérabilités actives par outil (hors Info)", 12, 8,
+                   [cible('sort_desc(sum by (tool) (security_findings{severity!="info"}))', "{{tool}}", instant=True)],
+                   seuils_=((None, "green"), (1, "orange")), sans_valeur=PAS_ENCORE,
+                   description="Gitleaks (secrets), Semgrep (code), Trivy fs (dépendances), Trivy image, ZAP (DAST).")
+    t.courbe("Évolution par sévérité", 12, 8,
+             [cible(f'sum(security_findings{{severity="{sev}"}})', nom, ref=ref)
+              for sev, nom, ref in (("critical", "Critiques", "A"), ("high", "Élevées", "B"),
+                                    ("medium", "Moyennes", "C"), ("low", "Faibles", "D"))],
+             "short", empile=True, min_=0,
+             surcharges=[_couleur("Critiques", "dark-red"), _couleur("Élevées", "red"),
+                         _couleur("Moyennes", "orange"), _couleur("Faibles", "yellow")],
+             description="Une marche = un import (sync_defectdojo.py) : nouvelle vulnérabilité, correction "
+                         "(clôturée par le réimport) ou exception ajoutée / expirée.")
+    t.jauge_barres("Couvertes par une exception, par outil", 12, 6,
+                   [cible("sort_desc(sum by (tool) (security_findings_risk_accepted) > 0)", "{{tool}}", instant=True)],
+                   seuils_=((None, "purple"),), sans_valeur="Aucune",
+                   description="Acceptations de risque DefectDojo créées à partir de security/exceptions.yml.")
+    t.stat("Dernier import dans DefectDojo", 12, 6,
+           [cible("max(security_defectdojo_last_import_timestamp_seconds) * 1000")], "dateTimeFromNow",
+           couleur="value", seuils_=((None, "blue"),), sans_valeur=PAS_ENCORE,
+           description="python scripts/sync_defectdojo.py (après chaque exécution sur main).")
+
+    t.ligne("Exceptions de sécurité (security/exceptions.yml)")
+    t.stat("Exceptions actives", 6, 8, [cible("security_exceptions_active")],
+           seuils_=((None, "blue"),), sans_valeur=PAS_ENCORE, decimales=0,
+           description="Exceptions non expirées : chacune a une justification, un responsable et une date de fin.")
+    t.stat("Prochaine expiration", 6, 8,
+           [cible("security_exceptions_next_expiry_timestamp_seconds - time()")], "dtdurations",
+           seuils_=((None, "red"), (7 * 86400, "orange"), (30 * 86400, "green")), sans_valeur=PAS_ENCORE,
+           description="Alerte ExceptionSecuriteExpireBientot sous 7 jours : à l'échéance, la security gate "
+                       "bloque de nouveau.")
+    t.jauge_barres("Temps restant par exception", 12, 8,
+                   [cible("sort(security_exception_expiry_timestamp_seconds - time())", "{{reference}}",
+                          instant=True)], "dtdurations",
+                   seuils_=((None, "red"), (7 * 86400, "orange"), (30 * 86400, "green")), sans_valeur=PAS_ENCORE,
+                   max_=200 * 86400)
+
+    t.ligne("Pipelines GitHub Actions (dernière exécution terminée sur main)")
+    t.stat("Statut", 8, 5,
            [cible("security_pipeline_status", "{{workflow}}")],
            correspondances=[{"type": "value", "options": {"0": {"text": "Échec (bloquée)", "color": "red"},
                                                           "1": {"text": "Succès", "color": "green"}}}],
            seuils_=((None, "transparent"),), sans_valeur=PAS_ENCORE, texte="value_and_name",
-           description="Alimenté en phases 6 et 7 (GitHub Actions, politique de blocage).")
-    t.stat("Dernière exécution", 6, 7,
-           [cible("max(security_pipeline_last_run_timestamp_seconds) * 1000")], "dateTimeFromNow",
-           couleur="value", seuils_=((None, "blue"),), sans_valeur=PAS_ENCORE,
-           description="Alimenté en phase 6.")
+           description="API GitHub publique (sans jeton) : security.yml (SAST, SCA, secrets, image, gate) et "
+                       "deploy-dast.yml (ZAP, gate DAST).")
+    t.stat("Dernière exécution", 8, 5,
+           [cible("security_pipeline_last_run_timestamp_seconds * 1000", "{{workflow}}")], "dateTimeFromNow",
+           couleur="value", seuils_=((None, "blue"),), sans_valeur=PAS_ENCORE, texte="value_and_name")
+    t.stat("Durée", 8, 5,
+           [cible("security_pipeline_duration_seconds", "{{workflow}}")], "s",
+           couleur="value", seuils_=((None, "blue"),), sans_valeur=PAS_ENCORE, texte="value_and_name")
+    t.chronologie("Statut dans le temps", 16, 5,
+                  [cible("security_pipeline_status", "{{workflow}}")],
+                  correspondances=[{"type": "value", "options": {"0": {"text": "Échec", "color": "red"},
+                                                                 "1": {"text": "Succès", "color": "green"}}}])
+    t.stat("Sources des métriques de sécurité", 8, 5,
+           [cible("security_exporter_source_up", "{{source}}")],
+           correspondances=[{"type": "value", "options": {"0": {"text": "En échec", "color": "red"},
+                                                          "1": {"text": "OK", "color": "green"}}}],
+           seuils_=((None, "transparent"),), sans_valeur="security-exporter arrêté", texte="value_and_name",
+           description="DefectDojo, exceptions.yml et API GitHub. Alerte SourceSecuriteInjoignable après 15 min.")
 
     t.ligne("Authentification au webmail")
     t.stat("Connexions échouées (période)", 6, 7,

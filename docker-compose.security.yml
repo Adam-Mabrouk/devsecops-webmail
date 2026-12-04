@@ -98,6 +98,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     networks: [defectdojo]
     restart: "no"
+    labels:
+      # S'arrête normalement après l'initialisation : ignoré par l'alerte ConteneurArrete.
+      webmail.tache-ponctuelle: "true"
     depends_on:
       postgres: {condition: service_healthy}
     entrypoint: ['/wait-for-it.sh', 'postgres:5432', '--', '/entrypoint-initializer.sh']

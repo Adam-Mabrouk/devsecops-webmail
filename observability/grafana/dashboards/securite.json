@@ -237,7 +237,7 @@
     {
       "type": "row",
       "id": 3,
-      "title": "Vulnérabilités (chaîne CI/CD, phases 6 à 9)",
+      "title": "Vulnérabilités actives (DefectDojo, branche main)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -265,14 +265,14 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Les panneaux de cette section seront alimentés à partir des phases 6 à 9 : rapports Semgrep, Trivy, Gitleaks et ZAP importés dans **DefectDojo**, dont les compteurs sont exportés vers Prometheus (`security_findings{severity, tool}`), et statut de la pipeline GitHub Actions (`security_pipeline_status`). D'ici là, ils affichent « Pas encore de données »."
+        "content": "Rapports Gitleaks, Semgrep, Trivy et ZAP des dernières exécutions sur **main**, importés dans [DefectDojo](http://127.0.0.1:8081) par `scripts/sync_defectdojo.py` (un engagement par pipeline, un test par outil) puis exportés par `security-exporter`. **Actives** = ni doublon, ni corrigée, ni couverte par une exception de `security/exceptions.yml` (acceptation de risque)."
       }
     },
     {
       "type": "stat",
       "id": 5,
       "title": "Vulnérabilités critiques",
-      "description": "Alimenté en phase 9 (DefectDojo).",
+      "description": "Vulnérabilités actives dans DefectDojo, tous outils confondus.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -345,7 +345,7 @@
       "type": "stat",
       "id": 6,
       "title": "Vulnérabilités élevées",
-      "description": "Alimenté en phase 9 (DefectDojo).",
+      "description": "Vulnérabilités actives dans DefectDojo, tous outils confondus.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -418,7 +418,7 @@
       "type": "stat",
       "id": 7,
       "title": "Vulnérabilités moyennes",
-      "description": "Alimenté en phase 9 (DefectDojo).",
+      "description": "Vulnérabilités actives dans DefectDojo, tous outils confondus.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -491,7 +491,7 @@
       "type": "stat",
       "id": 8,
       "title": "Vulnérabilités faibles",
-      "description": "Alimenté en phase 9 (DefectDojo).",
+      "description": "Vulnérabilités actives dans DefectDojo, tous outils confondus.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -563,8 +563,8 @@
     {
       "type": "bargauge",
       "id": 9,
-      "title": "Vulnérabilités par outil",
-      "description": "Alimenté à partir des phases 6 à 9 (Semgrep, Trivy, Gitleaks, ZAP).",
+      "title": "Vulnérabilités actives par outil (hors Info)",
+      "description": "Gitleaks (secrets), Semgrep (code), Trivy fs (dépendances), Trivy image, ZAP (DAST).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -573,7 +573,7 @@
         "x": 0,
         "y": 15,
         "w": 12,
-        "h": 7
+        "h": 8
       },
       "targets": [
         {
@@ -582,7 +582,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sort_desc(sum by (tool) (security_findings))",
+          "expr": "sort_desc(sum by (tool) (security_findings{severity!=\"info\"}))",
           "legendFormat": "{{tool}}",
           "instant": true,
           "range": false
@@ -595,6 +595,10 @@
             "steps": [
               {
                 "value": null,
+                "color": "green"
+              },
+              {
+                "value": 1,
                 "color": "orange"
               }
             ]
@@ -626,10 +630,10 @@
       }
     },
     {
-      "type": "stat",
+      "type": "timeseries",
       "id": 10,
-      "title": "Statut de la dernière pipeline",
-      "description": "Alimenté en phases 6 et 7 (GitHub Actions, politique de blocage).",
+      "title": "Évolution par sévérité",
+      "description": "Une marche = un import (sync_defectdojo.py) : nouvelle vulnérabilité, correction (clôturée par le réimport) ou exception ajoutée / expirée.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -637,8 +641,540 @@
       "gridPos": {
         "x": 12,
         "y": 15,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(security_findings{severity=\"critical\"})",
+          "legendFormat": "Critiques",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(security_findings{severity=\"high\"})",
+          "legendFormat": "Élevées",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(security_findings{severity=\"medium\"})",
+          "legendFormat": "Moyennes",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(security_findings{severity=\"low\"})",
+          "legendFormat": "Faibles",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Critiques"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "dark-red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Élevées"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Moyennes"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Faibles"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "yellow"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "bargauge",
+      "id": 11,
+      "title": "Couvertes par une exception, par outil",
+      "description": "Acceptations de risque DefectDojo créées à partir de security/exceptions.yml.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(sum by (tool) (security_findings_risk_accepted) > 0)",
+          "legendFormat": "{{tool}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "purple"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "min": 0,
+          "noValue": "Aucune"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "maxVizHeight": 28
+      }
+    },
+    {
+      "type": "stat",
+      "id": 12,
+      "title": "Dernier import dans DefectDojo",
+      "description": "python scripts/sync_defectdojo.py (après chaque exécution sur main).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(security_defectdojo_last_import_timestamp_seconds) * 1000",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dateTimeFromNow",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "noValue": "Pas encore de données"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      }
+    },
+    {
+      "type": "row",
+      "id": 13,
+      "title": "Exceptions de sécurité (security/exceptions.yml)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "id": 14,
+      "title": "Exceptions actives",
+      "description": "Exceptions non expirées : chacune a une justification, un responsable et une date de fin.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
         "w": 6,
-        "h": 7
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "security_exceptions_active",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "noValue": "Pas encore de données",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      }
+    },
+    {
+      "type": "stat",
+      "id": 15,
+      "title": "Prochaine expiration",
+      "description": "Alerte ExceptionSecuriteExpireBientot sous 7 jours : à l'échéance, la security gate bloque de nouveau.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 30,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "security_exceptions_next_expiry_timestamp_seconds - time()",
+          "legendFormat": "",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "red"
+              },
+              {
+                "value": 604800,
+                "color": "orange"
+              },
+              {
+                "value": 2592000,
+                "color": "green"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "noValue": "Pas encore de données"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      }
+    },
+    {
+      "type": "bargauge",
+      "id": 16,
+      "title": "Temps restant par exception",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort(security_exception_expiry_timestamp_seconds - time())",
+          "legendFormat": "{{reference}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dtdurations",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "red"
+              },
+              {
+                "value": 604800,
+                "color": "orange"
+              },
+              {
+                "value": 2592000,
+                "color": "green"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "min": 0,
+          "max": 17280000,
+          "noValue": "Pas encore de données"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "minVizHeight": 16,
+        "maxVizHeight": 28
+      }
+    },
+    {
+      "type": "row",
+      "id": 17,
+      "title": "Pipelines GitHub Actions (dernière exécution terminée sur main)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "id": 18,
+      "title": "Statut",
+      "description": "API GitHub publique (sans jeton) : security.yml (SAST, SCA, secrets, image, gate) et deploy-dast.yml (ZAP, gate DAST).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 8,
+        "h": 5
       },
       "targets": [
         {
@@ -705,18 +1241,18 @@
     },
     {
       "type": "stat",
-      "id": 11,
+      "id": 19,
       "title": "Dernière exécution",
-      "description": "Alimenté en phase 6.",
+      "description": "",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 18,
-        "y": 15,
-        "w": 6,
-        "h": 7
+        "x": 8,
+        "y": 39,
+        "w": 8,
+        "h": 5
       },
       "targets": [
         {
@@ -725,8 +1261,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(security_pipeline_last_run_timestamp_seconds) * 1000",
-          "legendFormat": "",
+          "expr": "security_pipeline_last_run_timestamp_seconds * 1000",
+          "legendFormat": "{{workflow}}",
           "instant": false,
           "range": true
         }
@@ -761,7 +1297,227 @@
         },
         "colorMode": "value",
         "graphMode": "none",
-        "textMode": "auto",
+        "textMode": "value_and_name",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      }
+    },
+    {
+      "type": "stat",
+      "id": 20,
+      "title": "Durée",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 39,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "security_pipeline_duration_seconds",
+          "legendFormat": "{{workflow}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "blue"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "noValue": "Pas encore de données"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      }
+    },
+    {
+      "type": "state-timeline",
+      "id": 21,
+      "title": "Statut dans le temps",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 16,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "security_pipeline_status",
+          "legendFormat": "{{workflow}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "green"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Échec",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "Succès",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "never",
+        "rowHeight": 0.8,
+        "mergeValues": true,
+        "alignValue": "center",
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "type": "stat",
+      "id": 22,
+      "title": "Sources des métriques de sécurité",
+      "description": "DefectDojo, exceptions.yml et API GitHub. Alerte SourceSecuriteInjoignable après 15 min.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 44,
+        "w": 8,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "security_exporter_source_up",
+          "legendFormat": "{{source}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "transparent"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "En échec",
+                  "color": "red"
+                },
+                "1": {
+                  "text": "OK",
+                  "color": "green"
+                }
+              }
+            }
+          ],
+          "noValue": "security-exporter arrêté"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value_and_name",
         "justifyMode": "center",
         "orientation": "auto",
         "wideLayout": true,
@@ -770,12 +1526,12 @@
     },
     {
       "type": "row",
-      "id": 12,
+      "id": 23,
       "title": "Authentification au webmail",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 22,
+        "y": 49,
         "w": 24,
         "h": 1
       },
@@ -783,7 +1539,7 @@
     },
     {
       "type": "stat",
-      "id": 13,
+      "id": 24,
       "title": "Connexions échouées (période)",
       "description": "",
       "datasource": {
@@ -792,7 +1548,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 23,
+        "y": 50,
         "w": 6,
         "h": 7
       },
@@ -855,7 +1611,7 @@
     },
     {
       "type": "stat",
-      "id": 14,
+      "id": 25,
       "title": "Adresses IP distinctes en échec",
       "description": "",
       "datasource": {
@@ -864,7 +1620,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 23,
+        "y": 50,
         "w": 6,
         "h": 7
       },
@@ -927,7 +1683,7 @@
     },
     {
       "type": "bargauge",
-      "id": 15,
+      "id": 26,
       "title": "Connexions échouées par adresse IP",
       "description": "IP réelle du client (en-tête X-Forwarded-For posé par Traefik).",
       "datasource": {
@@ -936,7 +1692,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 23,
+        "y": 50,
         "w": 12,
         "h": 7
       },
@@ -995,7 +1751,7 @@
     },
     {
       "type": "timeseries",
-      "id": 16,
+      "id": 27,
       "title": "Connexions échouées dans le temps",
       "description": "",
       "datasource": {
@@ -1004,7 +1760,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 30,
+        "y": 57,
         "w": 12,
         "h": 8
       },
@@ -1064,7 +1820,7 @@
     },
     {
       "type": "bargauge",
-      "id": 17,
+      "id": 28,
       "title": "Comptes visés par les échecs",
       "description": "",
       "datasource": {
@@ -1073,7 +1829,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 30,
+        "y": 57,
         "w": 12,
         "h": 8
       },
@@ -1132,7 +1888,7 @@
     },
     {
       "type": "timeseries",
-      "id": 18,
+      "id": 29,
       "title": "Connexions échouées sur 5 min glissantes, par IP (seuil d'alerte : 10)",
       "description": "Série calculée par le ruler de Loki et écrite dans Prometheus ; l'alerte ForceBruteConnexion se déclenche au-delà de 10.",
       "datasource": {
@@ -1141,7 +1897,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 65,
         "w": 24,
         "h": 7
       },
@@ -1217,7 +1973,7 @@
     },
     {
       "type": "logs",
-      "id": 19,
+      "id": 30,
       "title": "Détail des connexions échouées",
       "description": "",
       "datasource": {
@@ -1226,7 +1982,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 45,
+        "y": 72,
         "w": 24,
         "h": 8
       },
@@ -1260,12 +2016,12 @@
     },
     {
       "type": "row",
-      "id": 20,
+      "id": 31,
       "title": "Requêtes rejetées (Traefik)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 53,
+        "y": 80,
         "w": 24,
         "h": 1
       },
@@ -1273,7 +2029,7 @@
     },
     {
       "type": "bargauge",
-      "id": 21,
+      "id": 32,
       "title": "Réponses 4xx par adresse IP",
       "description": "",
       "datasource": {
@@ -1282,7 +2038,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 54,
+        "y": 81,
         "w": 12,
         "h": 8
       },
@@ -1341,7 +2097,7 @@
     },
     {
       "type": "timeseries",
-      "id": 22,
+      "id": 33,
       "title": "Réponses 401 / 403 / 404",
       "description": "",
       "datasource": {
@@ -1350,7 +2106,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 54,
+        "y": 81,
         "w": 12,
         "h": 8
       },
