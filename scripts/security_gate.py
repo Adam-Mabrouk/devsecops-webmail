@@ -1,19 +1,26 @@
 """Security gate : applique la politique de blocage aux rapports des outils de sécurité.
 
 Lit les rapports JSON natifs (Gitleaks, Semgrep, Trivy), ramène chaque résultat à une
-échelle commune (critical, high, medium, low, unknown), applique security/policy.yml et :
-  - écrit un résumé Markdown (tableau par outil et par sévérité, décision, détail) ;
-    en CI, il est ajouté au Job Summary GitHub (--resume "$GITHUB_STEP_SUMMARY") ;
+échelle commune (critical, high, medium, low, unknown), retire les risques formellement
+acceptés (security/exceptions.yml), applique security/policy.yml et :
+  - écrit un résumé Markdown (tableau par outil et par sévérité, décision, exceptions,
+    détail) ; en CI, il est ajouté au Job Summary (--resume "$GITHUB_STEP_SUMMARY") ;
   - écrit resultat.json (décision et compteurs) et security_metrics.prom (métriques
     security_findings / security_pipeline_status, exportées vers Prometheus en phase 9) ;
   - sort avec le code 1 si la politique bloque, 0 sinon.
 
-Un rapport manquant pour un outil bloquant bloque la pipeline (fail-closed) : un outil
-qui a planté ne doit pas être pris pour un outil qui n'a rien trouvé.
+Principes (fail-closed) :
+  - un rapport manquant pour un outil bloquant bloque : un outil en panne n'est pas un
+    outil qui n'a rien trouvé ;
+  - une exception expirée, trop longue pour la sévérité, mal formée ou portant sur un
+    outil interdit (secrets) n'est pas appliquée : le résultat redevient bloquant.
 
 Utilisation :
   python scripts/security_gate.py --politique security/policy.yml --rapports reports \
       --sortie reports/gate [--resume "$GITHUB_STEP_SUMMARY"]
+  python scripts/security_gate.py --rapports reports --proposer-exceptions
+      # affiche un squelette YAML pour les Critical/High bloquants non couverts
+Variable GATE_DATE=AAAA-MM-JJ : date de référence (tests d'expiration), défaut aujourd'hui.
 """
 
 from __future__ import annotations
@@ -23,7 +30,9 @@ import json
 import os
 import sys
 import time
+from collections import defaultdict
 from dataclasses import asdict, dataclass
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -31,6 +40,7 @@ import yaml
 SEVERITES = ("critical", "high", "medium", "low", "unknown")
 ICONES = {"critical": "🟥", "high": "🟧", "medium": "🟨", "low": "🟦", "unknown": "⬜"}
 DETAIL_MAX = 40  # lignes de détail par tableau, pour garder un résumé lisible
+CHAMPS_EXCEPTION = ("ids", "justification", "accepte_par", "date", "expiration")
 
 
 @dataclass
@@ -42,6 +52,8 @@ class Resultat:
     emplacement: str
     corrigeable: bool = True
     lien: str = ""
+    composant: str = ""
+    exception: str = ""      # référence de l'exception appliquée ou refusée
 
 
 # --------------------------------------------------------------------------- lecture des rapports
@@ -64,7 +76,8 @@ def severite_cvss(score) -> str | None:
 def lire_gitleaks(donnees, outil: str, conf: dict) -> list[Resultat]:
     sev = severite_normalisee(conf.get("severite", "critical"))
     return [Resultat(outil, sev, f.get("RuleID", "?"), f.get("Description", "Secret détecté"),
-                     f"{f.get('File', '?')}:{f.get('StartLine', '?')} (commit {str(f.get('Commit', ''))[:7]})")
+                     f"{f.get('File', '?')}:{f.get('StartLine', '?')} (commit {str(f.get('Commit', ''))[:7]})",
+                     composant=f.get("File", ""))
             for f in donnees or []]
 
 
@@ -78,7 +91,8 @@ def lire_semgrep(donnees, outil: str, conf: dict) -> list[Resultat]:
         message = " ".join(str(extra.get("message", "")).split())
         lien = meta.get("source") or (meta.get("references") or [""])[0]
         res.append(Resultat(outil, sev, regle, message[:160],
-                            f"{r.get('path', '?')}:{r.get('start', {}).get('line', '?')}", True, lien))
+                            f"{r.get('path', '?')}:{r.get('start', {}).get('line', '?')}", True, lien,
+                            composant=r.get("path", "")))
     return res
 
 
@@ -92,38 +106,104 @@ def lire_trivy(donnees, outil: str, conf: dict) -> list[Resultat]:
             res.append(Resultat(
                 outil, severite_normalisee(v.get("Severity")), v.get("VulnerabilityID", "?"),
                 f"{v.get('PkgName')} {v.get('InstalledVersion')} → {correctif or 'pas de correctif'} : {titre}"[:200],
-                nom_cible, bool(correctif), v.get("PrimaryURL", "")))
+                nom_cible, bool(correctif), v.get("PrimaryURL", ""), composant=v.get("PkgName", "")))
         for m in cible.get("Misconfigurations") or []:
             if m.get("Status", "FAIL") != "FAIL":
                 continue
             ligne = (m.get("CauseMetadata") or {}).get("StartLine")
             res.append(Resultat(outil, severite_normalisee(m.get("Severity")), m.get("ID") or m.get("AVDID", "?"),
                                 m.get("Title", ""), f"{nom_cible}:{ligne}" if ligne else nom_cible,
-                                True, m.get("PrimaryURL", "")))
+                                True, m.get("PrimaryURL", ""), composant=nom_cible))
         for s in cible.get("Secrets") or []:
             res.append(Resultat(outil, severite_normalisee(s.get("Severity")), s.get("RuleID", "?"),
-                                s.get("Title", ""), f"{nom_cible}:{s.get('StartLine', '?')}"))
+                                s.get("Title", ""), f"{nom_cible}:{s.get('StartLine', '?')}", composant=nom_cible))
     return res
 
 
 LECTEURS = {"gitleaks": lire_gitleaks, "semgrep": lire_semgrep, "trivy": lire_trivy}
 
 
+# --------------------------------------------------------------------------- exceptions
+
+def en_date(valeur) -> date:
+    return valeur if isinstance(valeur, date) else date.fromisoformat(str(valeur))
+
+
+def charger_exceptions(chemin: Path | None, erreurs: list[str]) -> list[dict]:
+    """Lit et valide security/exceptions.yml. Une entrée invalide est ignorée ET bloque."""
+    if chemin is None or not chemin.is_file():
+        return []
+    contenu = yaml.safe_load(chemin.read_text(encoding="utf-8")) or {}
+    exceptions = []
+    for i, e in enumerate(contenu.get("exceptions") or [], start=1):
+        ref = e.get("reference") or f"exception n°{i}"
+        manquants = [c for c in CHAMPS_EXCEPTION if not e.get(c)]
+        try:
+            debut, fin = en_date(e.get("date")), en_date(e.get("expiration"))
+        except (TypeError, ValueError):
+            debut = fin = None
+            manquants.append("date ou expiration au format AAAA-MM-JJ")
+        if manquants:
+            erreurs.append(f"Exception invalide « {ref} » ({chemin}) : champ(s) manquant(s) {', '.join(manquants)}")
+            continue
+        ids = e["ids"] if isinstance(e["ids"], list) else [e["ids"]]
+        exceptions.append({**e, "reference": ref, "ids": set(map(str, ids)), "debut": debut, "fin": fin,
+                           "outils": set(e.get("outils") or []), "composants": set(e.get("composants") or []),
+                           "couverts": 0, "refus": defaultdict(int)})
+    return exceptions
+
+
+def chercher_exception(r: Resultat, exceptions: list[dict]) -> dict | None:
+    for e in exceptions:
+        if (r.identifiant in e["ids"] and (not e["outils"] or r.outil in e["outils"])
+                and (not e["composants"] or r.composant in e["composants"])):
+            return e
+    return None
+
+
+def appliquer_exceptions(resultats: list[Resultat], exceptions: list[dict], regles: dict,
+                         aujourd_hui: date) -> tuple[list[Resultat], list[Resultat]]:
+    """Sépare les résultats en (bloquants, acceptés). Toute exception non valable est refusée."""
+    interdits = set(regles.get("outils_sans_exception") or [])
+    durees = regles.get("duree_max_jours") or {}
+    bloquants, acceptes = [], []
+    for r in resultats:
+        e = chercher_exception(r, exceptions)
+        if e is None:
+            bloquants.append(r)
+            continue
+        r.exception = e["reference"]
+        if r.outil in interdits:
+            motif = "outil sans exception possible"
+        elif e["fin"] < aujourd_hui:
+            motif = "expirée"
+        elif r.severite in durees and (e["fin"] - e["debut"]).days > int(durees[r.severite]):
+            motif = f"durée > {durees[r.severite]} j pour {r.severite}"
+        else:
+            e["couverts"] += 1
+            acceptes.append(r)
+            continue
+        e["refus"][motif] += 1
+        bloquants.append(r)
+    return bloquants, acceptes
+
+
 # --------------------------------------------------------------------------- évaluation
 
-def evaluer(politique: dict, dossier: Path) -> dict:
+def evaluer(politique: dict, dossier: Path, chemin_exceptions: Path | None, aujourd_hui: date) -> dict:
     seuils = politique["seuils"]
-    lignes = []          # une ligne du tableau par outil (et une ligne « sans correctif »)
-    bloquants, non_bloquants = [], []
-    erreurs = []
+    regles_exc = politique.get("exceptions") or {}
+    lignes = []          # une ligne du tableau par outil
+    bloquants, acceptes, non_bloquants = [], [], []
+    erreurs: list[str] = []
+    exceptions = charger_exceptions(chemin_exceptions, erreurs)
 
     for outil, conf in politique["outils"].items():
         fichier = dossier / conf["rapport"]
         libelle = conf.get("libelle", outil)
         if not fichier.is_file():
-            message = f"Rapport manquant pour {libelle} : {conf['rapport']}"
             if conf.get("bloquant", True):
-                erreurs.append(message)
+                erreurs.append(f"Rapport manquant pour {libelle} : {conf['rapport']}")
             lignes.append({"outil": outil, "libelle": libelle, "effet": "rapport manquant",
                            "compteurs": None, "bloquant": conf.get("bloquant", True)})
             continue
@@ -136,19 +216,15 @@ def evaluer(politique: dict, dossier: Path) -> dict:
                            "compteurs": compter(resultats), "bloquant": False})
             continue
 
-        if conf.get("bloquer_sans_correctif", True):
-            actifs, sans_correctif = resultats, []
-        else:
-            actifs = [r for r in resultats if r.corrigeable]
-            sans_correctif = [r for r in resultats if not r.corrigeable]
+        actifs, couverts = appliquer_exceptions(resultats, exceptions, regles_exc, aujourd_hui)
         bloquants += actifs
+        acceptes += couverts
         lignes.append({"outil": outil, "libelle": libelle, "effet": "bloquant",
                        "compteurs": compter(actifs), "bloquant": True})
-        if sans_correctif:
-            non_bloquants += sans_correctif
-            lignes.append({"outil": f"{outil}-sans-correctif", "libelle": f"{libelle} — sans correctif",
-                           "effet": "non bloquant (aucun correctif publié)",
-                           "compteurs": compter(sans_correctif), "bloquant": False})
+
+    if acceptes:
+        lignes.append({"outil": "exceptions", "libelle": "Risques acceptés (security/exceptions.yml)",
+                       "effet": "accepté, avec expiration", "compteurs": compter(acceptes), "bloquant": False})
 
     total = compter(bloquants)
     regles = []
@@ -157,19 +233,35 @@ def evaluer(politique: dict, dossier: Path) -> dict:
         action = s.get("action", "informer")
         valeur = total[sev]
         if action == "bloquer":
-            ok = valeur <= int(s.get("max", 0))
-            etat = "ok" if ok else "bloque"
+            etat = "ok" if valeur <= int(s.get("max", 0)) else "bloque"
             seuil = f"≤ {s.get('max', 0)}"
         elif action == "avertir":
-            etat = "avertissement" if valeur else "ok"
-            seuil = "avertissement"
+            etat, seuil = ("avertissement" if valeur else "ok"), "avertissement"
         else:
             etat, seuil = "info", "compté"
         regles.append({"severite": sev, "action": action, "seuil": seuil, "valeur": valeur, "etat": etat})
 
+    # État de chaque exception, pour le résumé (et pour faire le ménage).
+    alerte_jours = int(regles_exc.get("alerte_avant_expiration_jours", 14))
+    etat_exceptions = []
+    for e in exceptions:
+        restant = (e["fin"] - aujourd_hui).days
+        if e["refus"]:
+            etat = "refusée : " + ", ".join(f"{m} ({n})" for m, n in e["refus"].items())
+        elif not e["couverts"]:
+            etat = "inutilisée (à retirer)" if restant >= 0 else "expirée, inutilisée (à retirer)"
+        elif restant <= alerte_jours:
+            etat = f"active, expire dans {restant} j"
+        else:
+            etat = "active"
+        etat_exceptions.append({"reference": e["reference"], "ids": sorted(e["ids"]), "accepte_par": e["accepte_par"],
+                                "expiration": e["fin"].isoformat(), "jours_restants": restant,
+                                "couverts": e["couverts"], "refus": dict(e["refus"]), "etat": etat})
+
     bloque = bool(erreurs) or any(r["etat"] == "bloque" for r in regles)
     return {"bloque": bloque, "erreurs": erreurs, "lignes": lignes, "regles": regles, "total": total,
-            "bloquants": bloquants, "non_bloquants": non_bloquants}
+            "bloquants": bloquants, "acceptes": acceptes, "non_bloquants": non_bloquants,
+            "exceptions": etat_exceptions, "alerte_jours": alerte_jours}
 
 
 def compter(resultats: list[Resultat]) -> dict[str, int]:
@@ -191,6 +283,8 @@ def tableau_detail(resultats: list[Resultat], libelles: dict) -> list[str]:
     md = ["| Sévérité | Outil | Identifiant | Description | Emplacement |", "|---|---|---|---|---|"]
     for r in resultats[:DETAIL_MAX]:
         ident = f"[{echapper(r.identifiant)}]({r.lien})" if r.lien.startswith("http") else f"`{echapper(r.identifiant)}`"
+        if r.exception:
+            ident += f"<br><sub>exception « {echapper(r.exception)} » refusée</sub>"
         md.append(f"| {ICONES[r.severite]} {r.severite} | {echapper(libelles.get(r.outil, r.outil))} | {ident} "
                   f"| {echapper(r.titre)} | `{echapper(r.emplacement)}` |")
     if len(resultats) > DETAIL_MAX:
@@ -212,7 +306,7 @@ def resume_markdown(ev: dict, politique_chemin: str) -> str:
     md.append(f"\nCommit `{sha}` · branche `{ref}` · politique `{politique_chemin}`\n")
 
     for e in ev["erreurs"]:
-        md.append(f"> [!CAUTION]\n> {e} : l'outil a échoué, la pipeline est bloquée par précaution.\n")
+        md.append(f"> [!CAUTION]\n> {e} : la pipeline est bloquée par précaution.\n")
 
     md.append("### Vulnérabilités par outil et par sévérité\n")
     md.append("| Outil | 🟥 Critical | 🟧 High | 🟨 Medium | 🟦 Low | ⬜ Unknown | Total | Effet |")
@@ -236,13 +330,25 @@ def resume_markdown(ev: dict, politique_chemin: str) -> str:
     md.append("|---|---|---:|---|")
     etats = {"ok": "✅ conforme", "bloque": "❌ **blocage**", "avertissement": "⚠️ avertissement", "info": "ℹ️ compté"}
     for r in ev["regles"]:
-        regle = {"bloquer": f"bloquer si > {r['seuil'][2:]}", "avertir": "avertir", "informer": "informer"}[r["action"]]
+        regle = {"bloquer": f"bloquer si > {r['seuil'][2:]}", "avertir": "avertir", "informer": "accepter (compter)"}[r["action"]]
         md.append(f"| {ICONES[r['severite']]} {r['severite']} | {regle} | {r['valeur']} | {etats[r['etat']]} |")
 
     prises = [r for r in ev["bloquants"] if r.severite in ("critical", "high")]
     if prises:
         md.append("\n### Vulnérabilités Critical et High prises en compte\n")
         md += tableau_detail(prises, libelles)
+
+    if ev["exceptions"]:
+        md.append(f"\n### Risques acceptés (`security/exceptions.yml`)\n")
+        md.append("| Exception | Identifiants | Accepté par | Expire le | Résultats couverts | État |")
+        md.append("|---|---|---|---|---:|---|")
+        for e in ev["exceptions"]:
+            ids = ", ".join(e["ids"][:4]) + (f" (+{len(e['ids']) - 4})" if len(e["ids"]) > 4 else "")
+            icone = "❌" if e["etat"].startswith("refusée") else "⏳" if "expire dans" in e["etat"] else \
+                "🧹" if "inutilisée" in e["etat"] else "✅"
+            md.append(f"| {echapper(e['reference'])} | <sub>{echapper(ids)}</sub> | {echapper(e['accepte_par'])} "
+                      f"| {e['expiration']} ({e['jours_restants']} j) | {e['couverts']} | {icone} {echapper(e['etat'])} |")
+
     moyennes = [r for r in ev["bloquants"] if r.severite not in ("critical", "high")]
     if moyennes:
         md.append(f"\n<details><summary>Medium, Low et Unknown pris en compte ({len(moyennes)})</summary>\n")
@@ -250,7 +356,7 @@ def resume_markdown(ev: dict, politique_chemin: str) -> str:
         md.append("\n</details>")
     hors = [r for r in ev["non_bloquants"] if r.severite in ("critical", "high")]
     if hors:
-        md.append(f"\n<details><summary>Critical et High non bloquants : sans correctif ou code tiers ({len(hors)})</summary>\n")
+        md.append(f"\n<details><summary>Critical et High du code tiers, informatifs ({len(hors)})</summary>\n")
         md += tableau_detail(hors, libelles)
         md.append("\n</details>")
     md.append("\nRapports complets (JSON et SARIF) : artefacts `rapport-*` de cette exécution.")
@@ -258,12 +364,16 @@ def resume_markdown(ev: dict, politique_chemin: str) -> str:
 
 
 def metriques_prometheus(ev: dict, workflow: str) -> str:
-    lignes = ["# HELP security_findings Vulnérabilités prises en compte par la security gate.",
+    lignes = ["# HELP security_findings Vulnérabilités prises en compte par la security gate (hors risques acceptés).",
               "# TYPE security_findings gauge"]
     for l in ev["lignes"]:
         if l["bloquant"] and l["compteurs"]:
             for sev in SEVERITES:
                 lignes.append(f'security_findings{{severity="{sev}",tool="{l["outil"]}"}} {l["compteurs"][sev]}')
+    acceptes = compter(ev["acceptes"])
+    lignes += ["# HELP security_findings_accepted Vulnérabilités couvertes par une exception en cours de validité.",
+               "# TYPE security_findings_accepted gauge"]
+    lignes += [f'security_findings_accepted{{severity="{s}"}} {acceptes[s]}' for s in SEVERITES]
     lignes += ["# HELP security_pipeline_status 1 = pipeline autorisée, 0 = bloquée par la politique.",
                "# TYPE security_pipeline_status gauge",
                f'security_pipeline_status{{workflow="{workflow}"}} {0 if ev["bloque"] else 1}',
@@ -273,26 +383,49 @@ def metriques_prometheus(ev: dict, workflow: str) -> str:
     return "\n".join(lignes) + "\n"
 
 
+def proposer_exceptions(ev: dict) -> str:
+    """Squelette YAML pour les Critical/High bloquants non couverts, regroupés par composant."""
+    groupes: dict[tuple, set] = defaultdict(set)
+    for r in ev["bloquants"]:
+        if r.severite in ("critical", "high"):
+            groupes[(r.outil, r.composant, r.severite)].add(r.identifiant)
+    sortie = []
+    for (outil, composant, sev), ids in sorted(groupes.items()):
+        sortie.append({"reference": f"{composant or outil} ({sev})", "outils": [outil], "composants": [composant],
+                       "ids": sorted(ids), "severite_max": sev, "justification": "À RÉDIGER",
+                       "accepte_par": "À RENSEIGNER", "date": date.today().isoformat(), "expiration": "AAAA-MM-JJ"})
+    return yaml.safe_dump({"exceptions": sortie}, allow_unicode=True, sort_keys=False)
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--politique", default="security/policy.yml")
+    p.add_argument("--exceptions", default=None, help="défaut : valeur « exceptions.fichier » de la politique")
     p.add_argument("--rapports", default="reports", help="dossier des rapports téléchargés")
     p.add_argument("--sortie", default="reports/gate")
     p.add_argument("--resume", help="fichier où AJOUTER le résumé Markdown (ex. $GITHUB_STEP_SUMMARY)")
     p.add_argument("--workflow", default=os.environ.get("GITHUB_WORKFLOW", "security"))
+    p.add_argument("--proposer-exceptions", action="store_true",
+                   help="afficher un squelette d'exceptions pour les Critical/High bloquants, sans rien écrire")
     a = p.parse_args()
 
     politique = yaml.safe_load(Path(a.politique).read_text(encoding="utf-8"))
-    ev = evaluer(politique, Path(a.rapports))
-    md = resume_markdown(ev, a.politique)
+    chemin_exc = a.exceptions or (politique.get("exceptions") or {}).get("fichier")
+    aujourd_hui = date.fromisoformat(os.environ["GATE_DATE"]) if os.environ.get("GATE_DATE") else date.today()
+    ev = evaluer(politique, Path(a.rapports), Path(chemin_exc) if chemin_exc else None, aujourd_hui)
 
+    if a.proposer_exceptions:
+        print(proposer_exceptions(ev))
+        return 0
+
+    md = resume_markdown(ev, a.politique)
     sortie = Path(a.sortie)
     sortie.mkdir(parents=True, exist_ok=True)
     (sortie / "resume.md").write_text(md, encoding="utf-8")
     (sortie / "security_metrics.prom").write_text(metriques_prometheus(ev, a.workflow), encoding="utf-8")
     (sortie / "resultat.json").write_text(json.dumps({
-        "bloque": ev["bloque"], "erreurs": ev["erreurs"], "regles": ev["regles"], "total": ev["total"],
-        "outils": [{k: v for k, v in l.items()} for l in ev["lignes"]],
+        "bloque": ev["bloque"], "date_reference": aujourd_hui.isoformat(), "erreurs": ev["erreurs"],
+        "regles": ev["regles"], "total": ev["total"], "outils": ev["lignes"], "exceptions": ev["exceptions"],
         "bloquants": [asdict(r) for r in ev["bloquants"]],
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     if a.resume:
@@ -300,20 +433,27 @@ def main() -> int:
             f.write(md)
 
     # Affichage console + annotations GitHub (visibles en tête de l'exécution).
+    gh = os.environ.get("GITHUB_ACTIONS") == "true"
+
+    def annoter(niveau: str, message: str):
+        print(f"::{niveau} title=Security gate::{message}" if gh else f"{niveau.upper()} : {message}")
+
     for l in ev["lignes"]:
         c = l["compteurs"]
         detail = "rapport manquant" if c is None else " ".join(f"{s}={c[s]}" for s in SEVERITES)
         print(f"{l['libelle']:<45} {detail}  [{l['effet']}]")
-    gh = os.environ.get("GITHUB_ACTIONS") == "true"
     for r in ev["regles"]:
         if r["etat"] == "bloque":
-            msg = f"{r['valeur']} vulnérabilité(s) {r['severite']} (règle : {r['seuil']})"
-            print(f"::error title=Security gate::{msg}" if gh else f"BLOCAGE : {msg}")
+            annoter("error", f"{r['valeur']} vulnérabilité(s) {r['severite']} (règle : {r['seuil']})")
         elif r["etat"] == "avertissement":
-            msg = f"{r['valeur']} vulnérabilité(s) {r['severite']} : à corriger"
-            print(f"::warning title=Security gate::{msg}" if gh else f"AVERTISSEMENT : {msg}")
+            annoter("warning", f"{r['valeur']} vulnérabilité(s) {r['severite']} : à corriger")
+    for e in ev["exceptions"]:
+        if e["etat"].startswith("refusée"):
+            annoter("error", f"Exception « {e['reference']} » {e['etat']}")
+        elif "expire dans" in e["etat"] or "inutilisée" in e["etat"]:
+            annoter("warning", f"Exception « {e['reference']} » : {e['etat']}")
     for e in ev["erreurs"]:
-        print(f"::error title=Security gate::{e}" if gh else f"ERREUR : {e}")
+        annoter("error", e)
     print("Décision :", "BLOQUÉE" if ev["bloque"] else "AUTORISÉE")
     return 1 if ev["bloque"] else 0
 

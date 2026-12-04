@@ -18,6 +18,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    # Chaque lundi à 6 h UTC sur main : nouvelles CVE publiées et exceptions arrivées
+    # à échéance sont détectées même sans nouveau commit.
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
@@ -75,7 +79,9 @@ jobs:
 
       - name: Envoi SARIF vers l'onglet Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        continue-on-error: true   # dépôt privé sans GitHub Advanced Security : refusé, sans bloquer
+        # Dépôt public : l'envoi SARIF fonctionne (phase 7). Sur une PR venant d'un fork,
+        # GitHub retire la permission security-events: write : l'étape est alors sautée.
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         with:
           sarif_file: reports/gitleaks.sarif
           category: gitleaks
@@ -134,7 +140,9 @@ jobs:
 
       - name: Envoi SARIF vers l'onglet Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        continue-on-error: true
+        # Dépôt public : l'envoi SARIF fonctionne (phase 7). Sur une PR venant d'un fork,
+        # GitHub retire la permission security-events: write : l'étape est alors sautée.
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         with:
           sarif_file: reports/semgrep.sarif   # code du projet seulement (pas le code amont)
           category: semgrep
@@ -171,7 +179,9 @@ jobs:
 
       - name: Envoi SARIF vers l'onglet Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        continue-on-error: true
+        # Dépôt public : l'envoi SARIF fonctionne (phase 7). Sur une PR venant d'un fork,
+        # GitHub retire la permission security-events: write : l'étape est alors sautée.
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         with:
           sarif_file: reports/trivy-fs.sarif
           category: trivy-fs
@@ -215,7 +225,9 @@ jobs:
 
       - name: Envoi SARIF vers l'onglet Security
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
-        continue-on-error: true
+        # Dépôt public : l'envoi SARIF fonctionne (phase 7). Sur une PR venant d'un fork,
+        # GitHub retire la permission security-events: write : l'étape est alors sautée.
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         with:
           sarif_file: reports/trivy-image.sarif
           category: trivy-image

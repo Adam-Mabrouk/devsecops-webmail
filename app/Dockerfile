@@ -22,9 +22,28 @@ RUN set -eux; \
     diff /tmp/php-modules-avant /tmp/php-modules-apres; \
     rm /tmp/php-modules-*
 
+# Exécution sans root (phase 7, constat Trivy DS-0002) :
+#  - Apache écoute sur 8080 : un port < 1024 exigerait root ou la capacité NET_BIND_SERVICE ;
+#  - le script de démarrage de l'image officielle n'écrit que dans des dossiers déjà
+#    possédés par www-data (/var/www/html, /var/run/apache2…) ; le dossier temporaire,
+#    monté en volume, est créé ici avec le bon propriétaire (un volume neuf en hérite).
+# Conséquence : un attaquant qui exploiterait PHP obtiendrait www-data dans le conteneur,
+# sans possibilité de redevenir root (no-new-privileges et cap_drop ALL dans le compose).
+RUN set -eux; \
+    sed -i 's/^Listen 80$/Listen 8080/' /etc/apache2/ports.conf; \
+    sed -i 's/<VirtualHost \*:80>/<VirtualHost *:8080>/' /etc/apache2/sites-available/000-default.conf; \
+    grep -q '^Listen 8080$' /etc/apache2/ports.conf; \
+    grep -q '<VirtualHost \*:8080>' /etc/apache2/sites-available/000-default.conf; \
+    mkdir -p /tmp/roundcube-temp; \
+    chown www-data:www-data /tmp/roundcube-temp
+
 # Les fichiers *.php de /var/roundcube/config/ sont inclus automatiquement
 # par le script de démarrage de l'image officielle.
 COPY config/custom.inc.php /var/roundcube/config/custom.inc.php
 
+# www-data (UID/GID numériques : vérifiables par Kubernetes « runAsNonRoot »)
+USER 33:33
+EXPOSE 8080
+
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
-  CMD curl -fsS -o /dev/null http://localhost/ || exit 1
+  CMD curl -fsS -o /dev/null http://localhost:8080/ || exit 1

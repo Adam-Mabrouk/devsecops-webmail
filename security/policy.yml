@@ -16,7 +16,7 @@ seuils:
   medium:
     action: avertir
   low:
-    action: informer
+    action: informer   # matrice : « accepter » (compté, sans action)
   unknown:
     action: informer
 
@@ -27,6 +27,20 @@ seuils:
 #    >= 9 critical, >= 7 high, >= 4 medium, sinon low) ; à défaut, ERROR -> high,
 #    WARNING -> medium, INFO -> low.
 #  - Gitleaks : un secret exposé est toujours critique (il doit être révoqué, pas seulement retiré).
+
+# Acceptation formelle des risques (security/exceptions.yml).
+# Une exception n'est appliquée que si elle est complète, non expirée et pas plus longue
+# que la durée maximale de la sévérité qu'elle couvre ; sinon, le résultat redevient bloquant.
+exceptions:
+  fichier: security/exceptions.yml
+  duree_max_jours:        # entre « date » et « expiration »
+    critical: 30
+    high: 90
+    medium: 180
+    low: 365
+  alerte_avant_expiration_jours: 14   # annotation d'avertissement avant l'échéance
+  # Un secret exposé doit être révoqué et retiré de l'historique : jamais accepté.
+  outils_sans_exception: [gitleaks]
 
 # Fichiers attendus, relatifs au dossier des rapports téléchargés par le job security-gate.
 outils:
@@ -54,10 +68,10 @@ outils:
     format: trivy
     rapport: rapport-trivy-image/trivy-image.json
     bloquant: true
-    # Une vulnérabilité sans correctif publié ne peut pas être corrigée par l'équipe :
-    # elle est comptée à part (ligne « sans correctif », non bloquante) et suivie,
-    # mais elle ne bloque pas. Dès qu'un correctif existe, elle redevient bloquante.
-    bloquer_sans_correctif: false
+    # Les CVE sans correctif publié sont bloquantes comme les autres : elles ne passent
+    # que si un risque accepté (security/exceptions.yml), daté et limité dans le temps,
+    # les couvre. Phase 6 : elles étaient exclues automatiquement ; phase 7 : décision
+    # humaine, tracée et révisée à l'expiration.
 
   semgrep-roundcube:
     libelle: Semgrep (code amont Roundcube 1.7.7)
