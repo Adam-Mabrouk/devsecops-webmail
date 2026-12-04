@@ -75,9 +75,13 @@ services:
       ROUNDCUBEMAIL_DES_KEY: ${ROUNDCUBEMAIL_DES_KEY:?Définir ROUNDCUBEMAIL_DES_KEY dans .env (24 caractères)}
       ROUNDCUBEMAIL_SKIN: elastic
       ROUNDCUBEMAIL_PLUGINS: archive,zipdownload
-    # Plus de port publié : Roundcube n'est joignable que via Traefik.
+    # Plus de port publié : Roundcube n'est joignable que via Traefik (port interne 8080).
     volumes:
       - roundcube-temp:/tmp/roundcube-temp
+    # Image exécutée en www-data (voir app/Dockerfile) : aucune capacité Linux n'est
+    # nécessaire, et aucun processus ne peut regagner des privilèges (setuid…).
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     networks: [webmail]
 
   traefik:

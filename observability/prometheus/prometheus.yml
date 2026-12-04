@@ -39,7 +39,7 @@ scrape_configs:
     static_configs:
       - targets: [http://traefik:80/]      # parcours utilisateur réel (via le reverse proxy)
         labels: {cible: "Webmail (via Traefik)"}
-      - targets: [http://roundcube:80/]    # Roundcube en direct (isole une panne de Traefik)
+      - targets: [http://roundcube:8080/]    # Roundcube en direct (isole une panne de Traefik)
         labels: {cible: "Roundcube (direct)"}
       - targets: [http://loki:3100/ready]  # Loki prêt à recevoir des logs (image sans healthcheck)
         labels: {cible: "Loki"}

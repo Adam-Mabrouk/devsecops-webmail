@@ -25,7 +25,7 @@ http:
       loadBalancer:
         passHostHeader: true
         servers:
-          - url: "http://roundcube:80"
+          - url: "http://roundcube:8080"
         healthCheck:
           path: /
           interval: 15s

@@ -1,0 +1,137 @@
+# Registre des risques acceptés, lu par scripts/security_gate.py (job security-gate).
+#
+# Une exception retire des résultats du calcul de la politique, SANS les cacher : ils
+# restent dans les rapports, dans l'onglet Security et dans le Job Summary (ligne
+# « Risques acceptés »). Elle n'est appliquée que si :
+#   - tous les champs sont renseignés : ids, justification, accepte_par, date, expiration ;
+#   - elle n'est pas expirée : à l'échéance, les résultats REDEVIENNENT BLOQUANTS ;
+#   - sa durée (expiration - date) ne dépasse pas celle autorisée pour la sévérité
+#     couverte (policy.yml : 30 j Critical, 90 j High, 180 j Medium, 365 j Low) ;
+#   - l'outil accepte les exceptions (jamais Gitleaks : un secret se révoque).
+# Une exception qui ne couvre plus rien est signalée « à retirer ».
+#
+# Champs : reference (nom court), ids (CVE ou identifiants de règle), outils et
+# composants (filtres facultatifs, ici paquets Debian), justification, mesures,
+# accepte_par (personne qui porte la décision), date, expiration.
+#
+# Contexte commun (relevé du 2026-12-04, image webmail durcie, Debian 13.8) : ces CVE
+# n'ont AUCUNE version corrigée publiée par Debian ; l'image est à jour (apt-get upgrade
+# à chaque build). Le conteneur tourne en www-data, sans capacités, avec
+# no-new-privileges et une limite mémoire de 512 Mo, derrière Traefik.
+# Révision : à l'expiration, ou plus tôt si la pipeline signale un correctif
+# (la CVE devient alors « corrigeable » et la mise à jour de l'image la fait disparaître).
+
+exceptions:
+  # ---------------------------------------------------------------- Critical (30 jours max)
+  - reference: libxml2-critique
+    ids: [CVE-2026-6653]
+    outils: [trivy-image]
+    composants: [libxml2]
+    justification: >-
+      Déni de service (use-after-free) sur un XML malveillant. La fiche vise la variante
+      Windows (mingw-libxml2), mais Debian classe le paquet « affected ». Atteignable :
+      PHP (dom, xml) analyse le HTML des e-mails reçus avec libxml2. Impact limité à la
+      disponibilité ; aucun correctif publié, pas d'alternative à libxml2 pour PHP.
+    mesures: >-
+      Limite mémoire 512 Mo et redémarrage automatique du conteneur ; alertes
+      WebmailIndisponible et ConteneurArrete (phase 5) ; suivi du tracker Debian.
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-01-03
+
+  # ---------------------------------------------------------------- High (90 jours max)
+  - reference: libxml2
+    ids: [CVE-2026-74860, CVE-2026-86138, CVE-2026-86140, CVE-2026-86142, CVE-2026-86143, CVE-2026-86144]
+    outils: [trivy-image]
+    composants: [libxml2]
+    justification: >-
+      Même composant que ci-dessus, atteignable par l'analyse du HTML des e-mails.
+      Aucun correctif publié.
+    mesures: Mêmes mesures que libxml2-critique ; revue à chaque nouvelle image Debian.
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-03-04
+
+  - reference: imagemagick-libtiff
+    ids: [CVE-2026-140370, CVE-2026-140372, CVE-2026-140373, CVE-2026-140374, CVE-2026-140378, CVE-2026-52490]
+    outils: [trivy-image]
+    composants: [imagemagick-7-common, libmagickcore-7.q16-10, libmagickwand-7.q16-10, libtiff6]
+    justification: >-
+      Débordements de tas dans ImageMagick et libtiff. Atteignables : l'extension PHP
+      imagick sert à redimensionner les images jointes et à produire les vignettes.
+      Risque le plus sérieux de la liste ; aucun correctif publié.
+    mesures: >-
+      Processus www-data sans capacités ni élévation possible (phase 7) ; piste de
+      réduction si aucun correctif à l'échéance : retirer l'extension imagick
+      (Roundcube se rabat sur GD, sans vignettes TIFF).
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-03-04
+
+  - reference: expat
+    ids: [CVE-2026-113351, CVE-2026-115506, CVE-2026-117610, CVE-2026-118370, CVE-2026-137992]
+    outils: [trivy-image]
+    composants: [libexpat1]
+    justification: >-
+      Dénis de service de l'analyseur XML expat (extension xml de PHP). Peu de chemins
+      Roundcube l'utilisent sur des données externes ; impact limité à la disponibilité.
+    mesures: Limite mémoire et redémarrage automatique ; alertes de disponibilité.
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-03-04
+
+  - reference: curl
+    ids: [CVE-2026-12064, CVE-2026-8458]
+    outils: [trivy-image]
+    composants: [curl, libcurl4t64]
+    justification: >-
+      Contournement de la vérification d'hôte SSH (SFTP/SCP) et réutilisation de
+      connexion. Roundcube n'utilise ni SFTP ni SCP, et ne fait pas de requêtes HTTP
+      sortantes dans notre configuration (pas d'OAuth ni de correcteur distant).
+    mesures: Aucune configuration Roundcube ne déclenche d'appel sortant.
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-03-04
+
+  - reference: util-linux
+    ids: [CVE-2026-76642, CVE-2026-78408, CVE-2026-78409, CVE-2026-78410]
+    outils: [trivy-image]
+    composants: [bsdutils, libblkid1, liblastlog2-2, libmount1, libsmartcols1, libuuid1, login, mount, util-linux]
+    justification: >-
+      Failles de mount, nsenter et des assistants de montage. Non exploitables ici :
+      outils en ligne de commande absents du chemin web, et le conteneur tourne en
+      www-data sans aucune capacité (CAP_SYS_ADMIN requis pour monter).
+    mesures: cap_drop ALL et no-new-privileges (docker-compose.app.yml).
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-03-04
+
+  - reference: gnupg
+    ids: [CVE-2026-24882]
+    outils: [trivy-image]
+    composants: [dirmngr, gnupg, gnupg-l10n, gpg, gpg-agent, gpgconf, gpgsm]
+    justification: >-
+      Débordement de pile dans tpm2daemon. GnuPG n'est utilisé que par le plugin enigma,
+      désactivé (plugins actifs : archive, zipdownload) ; tpm2daemon n'est jamais lancé.
+    mesures: Ne pas activer enigma sans réévaluer ce risque.
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-03-04
+
+  - reference: bibliotheques-systeme-inutilisees
+    ids: [CVE-2025-69720, CVE-2026-103658, CVE-2026-119373, CVE-2026-119374, CVE-2026-119379,
+          CVE-2026-16742, CVE-2026-54369, CVE-2026-88806, CVE-2026-9538]
+    outils: [trivy-image]
+    composants: [aspell, libaspell15, libncursesw6, libtinfo6, ncurses-base, ncurses-bin,
+                 libperl5.40, perl, perl-base, perl-modules-5.40, libsystemd0, libudev1,
+                 libacl1, libx11-6, libx11-data, libsqlite3-0]
+    justification: >-
+      Composants présents dans l'image mais hors du chemin d'attaque web : ncurses et
+      perl (outils en ligne de commande), systemd/udev (pas d'init dans le conteneur),
+      libacl, libx11, SQLite (la base est PostgreSQL), aspell (la faille exige un
+      dictionnaire malveillant ; les dictionnaires sont des fichiers système en lecture
+      seule pour www-data).
+    mesures: Aucune donnée utilisateur n'atteint ces composants.
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-03-04
