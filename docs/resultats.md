@@ -227,3 +227,31 @@ Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (1
 ![Secret signalé dans la PR](captures/18-github-pr-secret-detecte.png)
 
 ![Job Summary bloqué](captures/19-github-job-summary-bloque.png)
+
+## Phase 8 — DAST
+
+| Vérification | Résultat |
+|---|---|
+| `trusted_host_patterns` | `localhost`, `traefik`, `roundcube` conservés ; `attaquant.example` → `localhost` + `Specified host is not trusted` |
+| Authentification native ZAP (browser-based) | `insight.auth.failure` = 100 % → plan B |
+| `scripts/zap_session.py` | Connexion OK (302 + `roundcube_sessauth`), mauvais mot de passe → 401 refusé, session vérifiée |
+| Scan local avant corrections | 0 High, 1 Medium, 3 Low, 5 Info |
+| Scan local après corrections | 0 High, 3 Medium acceptés (`csp-roundcube`), 1 Low (faux positif), 6 Info ; session toujours ouverte en fin de scan |
+| Gate DAST locale (`--profil dast`) | Autorisée (exit 0) |
+| Gate DAST : High simulée / faux positif marqué / rapport absent | Bloque / ignoré / bloque |
+| Requêtes d'attaque (fenêtre du scan) | ≈ 5 400 requêtes, dont 1 054 réponses 401 et 164 réponses 404 (1er essai) ; ≈ 2 000 requêtes/min au pic |
+| Effet dans Grafana | ForceBruteConnexion déclenchée, 2 573 connexions échouées, 3 060 réponses 4xx, 4xx jusqu'à 48,7 %, p95 440 ms, 0 % de 5xx, disponibilité 100 % |
+| Fonctionnement sous CSP | Liste, e-mail HTML, pièce jointe, rédaction, paramètres OK ; images distantes bloquées |
+| Actions destructives et déconnexion | 0 requête de ZAP vers `logout`, `delete`, `purge`, `expunge`, `move` |
+
+### Captures
+
+![Rapport ZAP avant corrections](captures/23-zap-rapport-avant-corrections.png)
+
+![Attaque ZAP dans Loki](captures/24-grafana-loki-attaque-zap.png)
+
+![Tableau de bord Sécurité pendant l'attaque](captures/25-dashboard-securite-attaque-zap.png)
+
+![Tableau de bord Application pendant l'attaque](captures/26-dashboard-application-attaque-zap.png)
+
+![Rapport ZAP après corrections](captures/29-zap-rapport-apres-corrections.png)

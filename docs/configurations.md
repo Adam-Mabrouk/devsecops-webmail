@@ -411,3 +411,58 @@ Vraies captures Playwright des pages publiques (exécutions, artefacts, PR, chec
 ```powershell
 .venv\Scripts\python scripts/captures_github.py --run-main <id> --run-bloque <id> --pr <numéro>
 ```
+
+## Phase 8 — DAST
+
+### `security/zap/automation.yaml`
+
+| Élément | Valeur |
+|---|---|
+| Image | `zaproxy/zap-stable:2.17.1@sha256:d0fa70b1…9437c` (workflow) |
+| Contextes | `webmail-public` (baseline) ; `webmail-connecte` (exclut `_task=logout`, `_action=logout`, `_task=login`, `_action=delete|purge|expunge|move|…`) |
+| Jobs | `replacer` (User-Agent) → spider public 2 min → passif → rapports baseline → `replacer` (cookie de session) → spider connecté 3 min, `postForm: false` → scan actif 10 min max (1 min par règle, 4 threads) → rapports |
+| Variables | `${ZAP_CIBLE}` remplacée par `sed` avant lancement ; `${ZAP_COOKIE}` substituée par ZAP |
+| Rapports | `zap-baseline.html/.json`, `zap-report.html` (modèle *modern*), `zap-report.json` (*traditional-json*, lu par la gate), `zap-report.sarif.json` |
+| Lancement | `docker run --network host --shm-size=2g … zap.sh -cmd -port 8099 -autorun <plan>` |
+
+### `scripts/zap_session.py`
+
+```bash
+ZAP_UTILISATEUR=… ZAP_MOT_DE_PASSE=… python scripts/zap_session.py --cible http://localhost:8080   # → en-tête Cookie
+python scripts/zap_session.py --cible http://localhost:8080 --verifier "$ZAP_COOKIE"               # exit 0 si la session est ouverte
+```
+
+### `.github/workflows/deploy-dast.yml`
+
+| Job | Étapes |
+|---|---|
+| `zap` (« Déploiement + OWASP ZAP », 45 min max) | `.env` aléatoire masqué → `docker compose up --build --wait` → session → ZAP → `--verifier` → artefacts `rapport-zap`, `journaux-dast` → `zap_sarif.py` → SARIF (catégorie `zap`, sauf PR de fork) → `docker compose down -v` |
+| `security-gate-dast` | Téléchargement de `rapport-zap` → `security_gate.py --profil dast` → Job Summary → artefact `security-gate-dast` |
+
+Permissions : `contents: read` ; `security-events: write` et `actions: read` pour le seul job ZAP.
+
+### `scripts/zap_sarif.py`
+
+Adapte le SARIF de ZAP à Code Scanning, qui n'accepte que des emplacements de fichiers du dépôt : `http://localhost:8080/?_task=login` devient `dast/localhost_8080/_task=login`, et la méthode et l'URL sont recopiées en tête du message.
+
+### Politique (`security/policy.yml`) et gate
+
+- `profil_par_defaut: securite` (outils de `security.yml`) ; profil `dast` : outil `zap`, seuils `high: {max: 0, action: bloquer}`, `medium: avertir`.
+- Lecteur `zap` : `riskcode` 3/2/1/0 → high/medium/low/unknown ; `confidence` 0 (faux positif) ignorée ; identifiant = `alertRef` ; un résultat par type d'alerte, avec le nombre d'instances.
+- Exceptions : seules celles dont les `outils` recoupent le profil sont évaluées.
+- Nouvelle exception `csp-roundcube` (`10055-5`, `10055-6`, `10055-10`, outil `zap`, expiration 2027-06-02).
+
+### Corrections
+
+| Fichier | Réglage |
+|---|---|
+| `traefik/dynamic.yml` | `contentSecurityPolicy` : `default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'` |
+| `app/config/custom.inc.php` | `trusted_host_patterns`, `session_samesite = 'Strict'` |
+| `app/Dockerfile` | `ServerTokens Prod`, `ServerSignature Off` (`zz-masquage.conf`) |
+
+### Captures
+
+```powershell
+.venv\Scripts\python scripts/captures.py --sans-trafic --seulement zap-rapport,loki-zap,dashboards-zap --depuis now-45m
+.venv\Scripts\python scripts/captures_github.py --dast <id d'exécution de deploy-dast.yml>
+```

@@ -134,11 +134,16 @@ jobs:
           path: reports/journaux/
           retention-days: 14
 
+      # Code Scanning refuse les URL (schéma http) comme emplacements : elles deviennent
+      # des chemins fictifs sous dast/, l'URL complète restant dans le message.
+      - name: Adaptation du SARIF à Code Scanning
+        run: python3 scripts/zap_sarif.py reports/zap/zap-report.sarif.json "$RUNNER_TEMP/zap-github.sarif"
+
       - name: Envoi SARIF vers l'onglet Security
         if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: reports/zap/zap-report.sarif.json
+          sarif_file: ${{ runner.temp }}/zap-github.sarif
           category: zap
 
       - name: Arrêt de la pile

@@ -163,3 +163,12 @@ flowchart LR
 - **Corriger plutôt qu'accepter** : l'image root était corrigeable (port 8080, `USER 33:33`). Elle a été corrigée plutôt que couverte par une exception.
 - **Défense en profondeur pour les risques acceptés** : sans root, sans capacités et avec `no-new-privileges`, l'exploitation d'une CVE acceptée (ImageMagick, libxml2) reste confinée à `www-data` dans un conteneur limité en mémoire.
 - **Exécution planifiée** : les vulnérabilités apparaissent aussi sans changement de code (nouvelles CVE, exceptions échues). Une analyse hebdomadaire de `main` les rattrape.
+
+### DAST (phase 8)
+
+- **Attaquer ce qui a passé la gate statique** : le DAST suit une exécution réussie de « Sécurité » sur `main` (`workflow_run`), et tourne aussi sur chaque PR. Il vise la vraie pile (Traefik, en-têtes et routage compris), démarrée dans le runner par le même `docker-compose.app.yml` qu'en local : ce qui est testé est ce qui est déployé.
+- **Automation Framework plutôt que `zap-baseline.py`** : un seul plan versionné décrit baseline, authentification, exclusions, limites de temps et rapports. Les scripts « packagés » ne savent pas enchaîner un baseline anonyme et un scan authentifié.
+- **Authentification par script (plan B)** : l'authentification native de ZAP échouait. Un script de 100 lignes qui se connecte comme un navigateur est plus simple à comprendre et à déboguer qu'un script d'authentification ZAP. Le contrôle de session après le scan empêche le faux vert d'un scan « authentifié » déconnecté.
+- **Une politique, des profils** : la gate DAST est le même script que la gate statique, avec le même registre d'exceptions. Seuls le profil (outils évalués) et un seuil changent : une High observée sur l'application en marche bloque dès la première.
+- **Corriger au bon endroit** : les en-têtes communs (CSP) sont posés par Traefik, ce qui vaut pour toute application derrière lui ; ce qui relève de l'application (cookies) est réglé dans Roundcube ; la bannière, dans l'image.
+- **Observabilité de l'attaque** : ZAP passe par le même Traefik que les utilisateurs. Son trafic, identifié par User-Agent, apparaît dans Loki et dans les tableaux de bord, et l'alerte de force brute se déclenche. Le DAST sert aussi de test des détections.
