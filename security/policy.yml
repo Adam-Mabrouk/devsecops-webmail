@@ -1,0 +1,69 @@
+# Politique de blocage de la pipeline de sécurité (lue par scripts/security_gate.py).
+#
+# Règle : la pipeline échoue si, sur l'ensemble des outils BLOQUANTS,
+#   - il y a au moins 1 vulnérabilité Critical,
+#   - ou plus de 3 vulnérabilités High.
+# Les Medium produisent un avertissement ; les Low et Unknown sont seulement comptés.
+version: 1
+
+seuils:
+  critical:
+    max: 0          # au-delà : blocage
+    action: bloquer
+  high:
+    max: 3
+    action: bloquer
+  medium:
+    action: avertir
+  low:
+    action: informer
+  unknown:
+    action: informer
+
+# Échelle commune : chaque outil a sa propre notion de sévérité, ramenée ici à
+# critical / high / medium / low / unknown.
+#  - Trivy : sévérité du rapport (CRITICAL…UNKNOWN).
+#  - Semgrep : métadonnée « security-severity » (score CVSS, même barème que GitHub :
+#    >= 9 critical, >= 7 high, >= 4 medium, sinon low) ; à défaut, ERROR -> high,
+#    WARNING -> medium, INFO -> low.
+#  - Gitleaks : un secret exposé est toujours critique (il doit être révoqué, pas seulement retiré).
+
+# Fichiers attendus, relatifs au dossier des rapports téléchargés par le job security-gate.
+outils:
+  gitleaks:
+    libelle: Gitleaks (secrets)
+    format: gitleaks
+    rapport: rapport-gitleaks/gitleaks.json
+    severite: critical
+    bloquant: true
+
+  semgrep:
+    libelle: Semgrep (SAST, code du projet)
+    format: semgrep
+    rapport: rapport-semgrep/semgrep.json
+    bloquant: true
+
+  trivy-fs:
+    libelle: Trivy fs (dépendances, Dockerfile)
+    format: trivy
+    rapport: rapport-trivy-fs/trivy-fs.json
+    bloquant: true
+
+  trivy-image:
+    libelle: Trivy image (image webmail)
+    format: trivy
+    rapport: rapport-trivy-image/trivy-image.json
+    bloquant: true
+    # Une vulnérabilité sans correctif publié ne peut pas être corrigée par l'équipe :
+    # elle est comptée à part (ligne « sans correctif », non bloquante) et suivie,
+    # mais elle ne bloque pas. Dès qu'un correctif existe, elle redevient bloquante.
+    bloquer_sans_correctif: false
+
+  semgrep-roundcube:
+    libelle: Semgrep (code amont Roundcube 1.7.7)
+    format: semgrep
+    rapport: rapport-semgrep/semgrep-roundcube.json
+    # Code tiers, non modifié par le projet : résultats informatifs (beaucoup de faux
+    # positifs, voir docs/rapport.md). Les failles connues de Roundcube sont couvertes
+    # par Trivy et par la veille de version.
+    bloquant: false
