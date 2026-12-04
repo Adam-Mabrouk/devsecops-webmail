@@ -32,6 +32,9 @@ flowchart LR
     app -->|logs| alloy[Alloy] --> loki[(Loki)]
     prom & loki & tempo --> graf[Grafana]
     prom --> am[Alertmanager] -->|e-mail| gm
+    gh -->|artefacts| sync[sync_defectdojo.py] --> dd[(DefectDojo)]
+    dd --> exp[security-exporter] --> prom
+    gh -->|API publique| exp
 ```
 
 | Couche | Outils (versions épinglées) |
@@ -41,7 +44,8 @@ flowchart LR
 | Logs | Loki 3.7.11, Grafana Alloy v1.22.0, docker-socket-proxy v0.4.2 (lecture seule) |
 | Traces | OpenTelemetry Collector 0.166.0, Tempo 2.10.10 |
 | Visualisation et alertes | Grafana 13.3.2, Alertmanager v0.35.1 |
-| CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0 (phase 6), OWASP ZAP 2.17.1 (phase 8) ; DefectDojo, k6 (phases suivantes) |
+| CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0 (phase 6), OWASP ZAP 2.17.1 (phase 8) ; k6 (phase suivante) |
+| Gestion des vulnérabilités | DefectDojo 3.5.400 (PostgreSQL 18.6, Valkey 9.1.2), security-exporter 1.0.0 (Python 3.13.18) (phase 9) |
 
 ## 3. Déroulement par phase
 
@@ -553,3 +557,131 @@ Captures à prendre avec un compte connecté :
 | Les exceptions Trivy apparaissaient « inutilisées » dans le profil DAST | Filtre : seules les exceptions des outils du profil sont évaluées |
 
 **Limites** : pas d'exploration AJAX ; DAST d'environ 15 minutes, et non un *full scan* ; check DAST non encore obligatoire sur `main` (il peut être ajouté à la protection une fois sa durée stabilisée).
+
+### Phase 9 — DefectDojo : relier la sécurité à l'observabilité
+
+**Objectif** : centraliser les résultats des outils de sécurité dans un gestionnaire de vulnérabilités (DefectDojo), puis les faire entrer dans la même chaîne que les métriques de production : Prometheus → Grafana → Alertmanager → e-mail. Les deux moitiés du projet partagent ainsi une architecture commune.
+
+```mermaid
+flowchart LR
+    gh[GitHub Actions<br/>security.yml · deploy-dast.yml] -->|artefacts<br/>gh run download| sync[scripts/sync_defectdojo.py]
+    sync -->|reimport-scan| dd[(DefectDojo 3.5.400)]
+    exc[security/exceptions.yml] -->|acceptations de risque| sync
+    dd -->|API, compte non admin| exp[security-exporter]
+    exc -->|lecture seule| exp
+    ghapi[API GitHub publique] -->|statut, date, durée| exp
+    exp -->|/metrics| prom[(Prometheus)]
+    prom --> graf[Grafana<br/>tableau de bord Sécurité]
+    prom --> am[Alertmanager] -->|e-mail| gm[GreenMail → Roundcube]
+```
+
+#### 1. DefectDojo (`docker-compose.security.yml`)
+
+**RAM vérifiée avant installation** : 31,8 Go de RAM sur le PC, dont 6,5 Go libres ; 15,5 Gio alloués à Docker ; 1,3 Gio utilisés par les deux piles existantes. Mesure après démarrage : DefectDojo consomme **≈ 1,4 Gio** au total (uWSGI ≈ 880 Mio, worker Celery ≈ 240 Mio, beat ≈ 180 Mio, PostgreSQL ≈ 85 Mio, nginx et Valkey < 10 Mio). La version complète tient donc sans difficulté ; la version allégée n'a pas été nécessaire.
+
+Version 3.5.400 (dernière publiée), d'après le `docker-compose.yml` officiel, avec ces changements :
+
+| Officiel | Projet |
+|---|---|
+| Images tirées de `registry.defectdojo.com`, qui journalise chaque téléchargement avec l'adresse IP | Docker Hub, images épinglées par version **et** empreinte |
+| Clés Django et mot de passe de la base avec des valeurs par défaut publiques | Toutes dans `.env` (`DD_SECRET_KEY`, `DD_CREDENTIAL_AES_256_KEY`, `DD_DATABASE_PASSWORD`, `DD_ADMIN_PASSWORD`), le démarrage échoue si l'une manque (`${…:?}`) |
+| Interface publiée sur toutes les adresses (8080) | `127.0.0.1:8081` uniquement |
+| Pas de limites | `mem_limit` par service, `no-new-privileges`, PostgreSQL avec contrôle de santé |
+| Un seul réseau | Réseau interne `defectdojo-net` ; seul l'exporter rejoint aussi `webmail-net` |
+
+L'analyseur « ZAP Scan » de DefectDojo ne lit que le XML : le plan ZAP produit désormais aussi `zap-report.xml`.
+
+#### 2. Import (`scripts/sync_defectdojo.py`)
+
+Le script récupère la dernière exécution terminée de chaque workflow sur `main` (`gh run list`), télécharge ses artefacts (`gh run download`) et les importe par l'API **`reimport-scan`** :
+
+| DefectDojo | Contenu |
+|---|---|
+| Produit | « Webmail Roundcube » (type « Webmail DevSecOps ») |
+| Engagement (un par pipeline, type CI/CD) | « Pipeline Sécurité (security.yml) », « Pipeline DAST (deploy-dast.yml) » |
+| Test (un par outil) | Gitleaks, Semgrep, Trivy fs, Trivy image, ZAP |
+
+- **Historique** : chaque réimport ajoute une entrée à l'historique du test, avec le commit, la branche, l'identifiant de l'exécution et le lien vers le commit.
+- **Déduplication** : une vulnérabilité déjà connue n'est pas recréée. Une vulnérabilité absente du nouveau rapport est **clôturée** (`close_old_findings`). Une vulnérabilité qui revient est **réactivée**. Vérifié : deux réimports du même rapport laissent 773 vulnérabilités Trivy image, sans doublon (« inchangés 773 »).
+- **Exceptions** : `security/exceptions.yml` devient des **acceptations de risque** DefectDojo, avec le même responsable, la même justification et la même échéance. DefectDojo réactive lui-même les vulnérabilités à l'échéance. Pour ZAP, l'analyseur ne garde que le `pluginid` (10055, commun à toutes les variantes CSP) : le script retrouve l'`alertRef` précis (10055-5, -6, -10) dans le rapport JSON, pour ne pas accepter plus large que l'exception.
+- **Résultat** : 0 Critical et 0 High actives, 194 Medium, 341 Low, 152 Info ; 96 vulnérabilités couvertes par une exception (93 Trivy image, 3 ZAP). Ce sont les mêmes chiffres que ceux de la security gate.
+
+#### 3. Exporter Prometheus (`observability/security-exporter/`)
+
+Un petit conteneur Python (bibliothèque standard + PyYAML, épinglé par empreinte), sans root, en système de fichiers en lecture seule, limité à 64 Mio (19 Mio utilisés). Il interroge trois sources **en tâche de fond** : une requête de Prometheus ne déclenche aucun appel externe.
+
+| Source | Métriques |
+|---|---|
+| API DefectDojo (toutes les 60 s) | `security_findings{severity, tool}` (actives), `security_findings_risk_accepted{tool}`, `security_defectdojo_last_import_timestamp_seconds{tool}` |
+| `security/exceptions.yml`, monté en lecture seule | `security_exceptions_active`, `security_exception_expiry_timestamp_seconds{reference, outils}`, `security_exceptions_next_expiry_timestamp_seconds` |
+| API GitHub publique, **sans jeton** (toutes les 5 min) | `security_pipeline_status{workflow}`, `security_pipeline_last_run_timestamp_seconds{workflow}`, `security_pipeline_duration_seconds{workflow}`, `security_pipeline_info{…}` |
+| L'exporter lui-même | `security_exporter_source_up{source}` |
+
+Sans jeton, l'API GitHub accepte 60 requêtes par heure : l'exporter envoie des requêtes conditionnelles (`ETag`), et les réponses « 304 inchangé » ne sont pas décomptées. Une source en panne garde ses dernières valeurs et passe `security_exporter_source_up` à 0.
+
+**Compte de l'exporter** : `python scripts/sync_defectdojo.py --init-lecteur` crée `exporter-metriques`, un compte ni superuser ni staff, qui n'a accès qu'au type de produit du projet. Son jeton est écrit dans `.env`. Limite constatée : la version libre de DefectDojo 3.5 ne propose plus de rôle « lecture seule » par produit (les rôles sont passés dans l'offre payante). Ce compte peut donc **modifier** les vulnérabilités du produit, mais ni en supprimer, ni importer, ni administrer (testé : `PATCH` 200, `DELETE` 403, `reimport-scan` 403, `users` 403). L'exporter n'émet que des `GET` ; une lecture directe et vraiment en lecture seule (rôle PostgreSQL dédié) lierait l'exporter au schéma interne de DefectDojo.
+
+#### 4. Tableau de bord Sécurité et alertes
+
+Les panneaux définis en phase 4 (« Pas encore de données ») sont maintenant alimentés. Trois sections ont été ajoutées ou complétées : **vulnérabilités actives** (par sévérité, par outil, évolution, couvertes par une exception, dernier import), **exceptions** (nombre, prochaine échéance, temps restant pour chacune) et **pipelines GitHub** (statut, date, durée, historique, état des sources).
+
+| Alerte | Règle | Sévérité |
+|---|---|---|
+| `VulnerabiliteCritique` — « Nouvelle vulnérabilité critique » | `sum by (tool) (security_findings{severity="critical"}) > 0` | critical |
+| `ExceptionSecuriteExpireBientot` | `security_exception_expiry_timestamp_seconds - time() < 7 j` | warning |
+| `SourceSecuriteInjoignable` (ajoutée) | source de l'exporter en échec depuis 15 min | warning |
+
+Sans la troisième règle, une panne de DefectDojo ou de l'API GitHub figerait le tableau de bord sur ses dernières valeurs sans que personne ne le remarque. Les trois règles ont des tests unitaires `promtool`. Le test de l'expiration vérifie : rien à J-8, alerte à J-6, alerte « déjà expirée » après l'échéance.
+
+#### 5. Démonstration : vulnérabilité → DefectDojo → Grafana → e-mail
+
+Une dépendance vulnérable est ajoutée sur une branche de démonstration, **jamais fusionnée** : `demo/phase9/requirements.txt` contient `pyyaml==5.3.1` (CVE-2020-14343, Critical, exécution de code au chargement d'un YAML). Le fichier est marqué `DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION`.
+
+| Heure (UTC) | Étape | Preuve |
+|---|---|---|
+| 22:08:48 | `git push` de la branche `demo-phase9-vulnerabilite` | — |
+| 22:10:47 | Exécution « Sécurité » 47435380464 : Trivy fs trouve `critical=1`, la **gate bloque** | journal du job |
+| 22:11:09 | `sync_defectdojo.py --run-securite 47435380464` : « Trivy fs : nouveaux 1 » | captures 31, 32 |
+| 22:12:43 | Prometheus : `VulnerabiliteCritique` passe à *firing* (tool = trivy-fs) | capture 33 |
+| 22:12:58 | E-mail « [ALERTE CRITICAL] Nouvelle vulnérabilité critique » dans `alertes@` | capture 34 |
+| 22:16:31 | Retour à l'état de `main` : réimport de la dernière exécution de `main` ; DefectDojo **clôture** la CVE (« clôturés 1 ») | — |
+| 22:17:43 | Alerte résolue, e-mail « [RÉSOLU] » à 22:17:58 | captures 35, 36 |
+
+Entre le push et l'e-mail, il s'écoule un peu plus de 4 minutes, dont 2 minutes de pipeline. L'import est lancé à la main ; une fois la vulnérabilité importée, Grafana et l'e-mail suivent en moins de 2 minutes.
+
+**Effet inattendu, utile** : sur la branche de démonstration, Semgrep a aussi relevé une High dans **mon propre script** (`python.lang.security.use-defused-xml-parse`) : `sync_defectdojo.py` lisait le rapport ZAP avec le module `xml` standard, exposé aux entités externes et aux « bombes XML ». Corrigé sur la branche de la phase 9 : le script lit désormais le rapport JSON, sans analyse XML. Cette High est visible dans la capture 32, puis clôturée par le réimport.
+
+#### Captures
+
+![Produit DefectDojo](captures/31-defectdojo-produit.png)
+*Capture 31 — Produit « Webmail Roundcube » dans DefectDojo : un engagement CI/CD par pipeline (Sécurité : 4 tests, DAST : 1 test), avec les vulnérabilités actives, acceptées (93 et 3) et totales.*
+
+![Vulnérabilités DefectDojo](captures/32-defectdojo-findings.png)
+*Capture 32 — Vulnérabilités actives triées par sévérité pendant la démonstration : CVE-2020-14343 (PyYAML 5.3.1, Critical) en tête, puis la High Semgrep trouvée dans le script d'import.*
+
+![Tableau de bord Sécurité alimenté](captures/33-dashboard-securite-defectdojo.png)
+*Capture 33 — Tableau de bord Sécurité alimenté par DefectDojo : alerte VulnerabiliteCritique en cours (trivy-fs), 1 Critical, 1 High, répartition par outil, exceptions (9 actives, prochaine échéance dans 4 semaines) et statut des pipelines de `main`.*
+
+![E-mail d'alerte](captures/34-mail-vulnerabilite-critique.png)
+*Capture 34 — E-mail « Nouvelle vulnérabilité critique » reçu dans la boîte `alertes@` (Roundcube), avec le lien vers DefectDojo et le tableau de bord.*
+
+![Tableau de bord après correction](captures/35-dashboard-securite-apres-correction.png)
+*Capture 35 — Après réimport de `main` : 0 Critical, 0 High ; la marche de la courbe « Critiques » montre l'apparition puis la clôture de la vulnérabilité.*
+
+![E-mail de résolution](captures/36-mail-vulnerabilite-resolue.png)
+*Capture 36 — E-mail de résolution : alerte active 5 minutes (22:12:43 → 22:17:43).*
+
+#### Difficultés
+
+| Problème | Correction |
+|---|---|
+| Analyseur ZAP de DefectDojo limité au XML | Rapport `traditional-xml` ajouté au plan ZAP |
+| Filtres d'API différents de la documentation (`product__name` refusé sur les engagements, `engagement__product` sur les tests) | Filtrage par identifiant de produit, puis par engagement |
+| Les exceptions ZAP ne correspondaient à rien : DefectDojo ne garde que le `pluginid`, et recapitalise les titres (« Script-SRC Unsafe-Eval ») | Titre → `alertRef` relu dans le rapport ZAP, comparaison insensible à la casse |
+| Compte de l'exporter : 0 vulnérabilité visible malgré le rôle « Reader » | En 3.5, l'accès passe par la liste `authorized_users` du type de produit (les rôles par produit ont quitté la version libre) ; ajout par la console Django. Mot de passe non modifiable par l'API : passé par l'entrée standard |
+| Test de droits : le `PATCH` de l'exporter a réussi et a changé une sévérité | Sévérité d'origine rétablie (Low, d'après le rapport Trivy) ; limite documentée ci-dessus |
+| Fausse alerte `ConteneurArrete` sur l'`initializer` de DefectDojo, qui s'arrête normalement | Label `webmail.tache-ponctuelle=true` transmis par cAdvisor et exclu par la règle |
+| `MemoireConteneurElevee` en attente sur uWSGI (880 Mio pour 1 Gio) | Limite portée à 1,5 Gio : l'alerte avait raison, la limite était trop basse |
+| Semgrep : analyse XML non sûre dans le script d'import | Lecture du rapport JSON (voir la démonstration) |
+
+**Limites** : l'import n'est pas automatique. Il est lancé à la main ou par une tâche planifiée locale : un runner GitHub ne peut pas joindre un DefectDojo publié sur `127.0.0.1`, et ouvrir DefectDojo sur Internet pour cela serait un risque disproportionné. Autres limites : le compte de l'exporter peut modifier des vulnérabilités (voir plus haut), et l'API GitHub sans jeton plafonne à 60 requêtes par heure.

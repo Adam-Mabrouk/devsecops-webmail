@@ -261,3 +261,34 @@ Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (1
 ![Exécution DAST sur GitHub](captures/27-github-dast-execution.png)
 
 ![Job Summary de la gate DAST](captures/28-github-dast-job-summary.png)
+
+## Phase 9 — DefectDojo et métriques de sécurité
+
+| Vérification | Résultat |
+|---|---|
+| RAM avant installation | 31,8 Go physiques, 6,5 Go libres ; 15,5 Gio alloués à Docker, 1,3 Gio utilisés |
+| `docker compose -f docker-compose.security.yml up -d --wait` | 6 services sains + `initializer` terminé (code 0) en ≈ 1 min |
+| Mémoire de DefectDojo | ≈ 1,4 Gio (uWSGI ≈ 880 Mio, worker ≈ 240 Mio, beat ≈ 180 Mio, PostgreSQL ≈ 85 Mio) ; exporter 19 Mio |
+| Import de `main` (exécutions 47408999356 et 47431289480) | 2 engagements, 5 tests ; Trivy image 773 vulnérabilités, ZAP 10, Gitleaks / Semgrep / Trivy fs 0 |
+| Réimport du même rapport | « inchangés 773 », aucun doublon ; une entrée d'historique de plus par test |
+| Exceptions → acceptations de risque | 9 acceptations, 96 vulnérabilités couvertes (93 Trivy image, 3 ZAP CSP) |
+| Vulnérabilités actives | 0 Critical, 0 High, 194 Medium, 341 Low, 152 Info : identiques aux compteurs de la gate |
+| Droits du compte `exporter-metriques` | GET 200 ; PATCH d'une vulnérabilité 200 (limite de la version libre) ; DELETE 403 ; `reimport-scan` 403 ; `users` 403 |
+| Cible Prometheus `security-exporter` | `up`, sources `defectdojo`, `exceptions`, `github` à 1 |
+| `promtool check rules` / `promtool test rules` | 10 règles ; tous les tests passent (vulnérabilité critique, exception à J-8 / J-6 / expirée, source injoignable) |
+| Démonstration (branche `demo-phase9-vulnerabilite`) | push 22:08:48 → gate bloquée 22:10:47 → import 22:11:09 → alerte 22:12:43 → e-mail 22:12:58 |
+| Retour à l'état de `main` | réimport 22:16:31 (« clôturés 1 ») → alerte résolue 22:17:43 → e-mail de résolution 22:17:58 |
+
+### Captures
+
+![Produit DefectDojo](captures/31-defectdojo-produit.png)
+
+![Vulnérabilités DefectDojo](captures/32-defectdojo-findings.png)
+
+![Tableau de bord Sécurité alimenté](captures/33-dashboard-securite-defectdojo.png)
+
+![E-mail d'alerte](captures/34-mail-vulnerabilite-critique.png)
+
+![Tableau de bord après correction](captures/35-dashboard-securite-apres-correction.png)
+
+![E-mail de résolution](captures/36-mail-vulnerabilite-resolue.png)

@@ -32,3 +32,20 @@ Prérequis : les deux piles sont démarrées. Connectez-vous dans Roundcube (htt
 | 4 | Ouvrir `reports/zap/zap-report.html` | Aucune High ; 3 Medium CSP acceptées (`csp-roundcube`) |
 | 5 | `python scripts/security_gate.py --profil dast --rapports <dossier contenant rapport-zap/zap-report.json>` | Décision « autorisée », risques acceptés listés |
 | 6 | GitHub → Actions → « Déploiement et DAST » | Même scan dans le runner, Job Summary de la gate DAST, SARIF dans l'onglet Security |
+
+## Démonstration DefectDojo (phase 9)
+
+Prérequis : les trois piles démarrées, `python scripts/sync_defectdojo.py` déjà lancé une fois.
+
+| Étape | Action | Ce qu'on observe |
+|---|---|---|
+| 1 | Sur une branche de démonstration, ajouter `demo/phase9/requirements.txt` avec `pyyaml==5.3.1` (fichier marqué `DEMO VULNERABLE`), commit, push | « Sécurité » s'exécute sur la branche |
+| 2 | `gh run list --branch <branche>` puis `gh run view <id>` | Trivy fs : `critical=1`, **gate bloquée** |
+| 3 | `python scripts/sync_defectdojo.py --run-securite <id>` | « Trivy fs : nouveaux 1 » ; Critical 1 |
+| 4 | DefectDojo (http://127.0.0.1:8081) → Webmail Roundcube → Constatations | CVE-2020-14343 en tête |
+| 5 | Grafana → tableau de bord Sécurité (≈ 1 min) | Vulnérabilités critiques : 1 ; alerte `VulnerabiliteCritique` en cours |
+| 6 | Boîte `alertes@` dans Roundcube | « [ALERTE CRITICAL] Nouvelle vulnérabilité critique » |
+| 7 | `python scripts/sync_defectdojo.py` (retour à l'état de `main`) | « clôturés 1 », 0 Critical, e-mail « [RÉSOLU] » |
+| 8 | `python scripts/captures.py --sans-trafic --seulement defectdojo` (pendant l'étape 6), puis `--seulement correction` | Captures 31 à 36 |
+
+La branche de démonstration n'est jamais fusionnée : la protection de `main` l'en empêcherait de toute façon (gate rouge).
