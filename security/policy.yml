@@ -28,6 +28,24 @@ seuils:
 #    WARNING -> medium, INFO -> low.
 #  - Gitleaks : un secret exposé est toujours critique (il doit être révoqué, pas seulement retiré).
 
+# Profils : chaque pipeline évalue ses propres outils (option --profil de la gate).
+#  - securite : security.yml (analyse du code, des dépendances, des secrets et de l'image) ;
+#  - dast     : deploy-dast.yml (ZAP contre l'application déployée). Ses seuils remplacent
+#               les seuils globaux : une alerte ZAP High est une faille exploitable observée
+#               sur l'application en fonctionnement, elle bloque dès la première.
+profil_par_defaut: securite
+profils:
+  securite:
+    outils: [gitleaks, semgrep, trivy-fs, trivy-image, semgrep-roundcube]
+  dast:
+    outils: [zap]
+    seuils:
+      critical: {max: 0, action: bloquer}
+      high: {max: 0, action: bloquer}
+      medium: {action: avertir}
+      low: {action: informer}
+      unknown: {action: informer}   # alertes « Informational » de ZAP
+
 # Acceptation formelle des risques (security/exceptions.yml).
 # Une exception n'est appliquée que si elle est complète, non expirée et pas plus longue
 # que la durée maximale de la sévérité qu'elle couvre ; sinon, le résultat redevient bloquant.
@@ -81,3 +99,9 @@ outils:
     # positifs, voir docs/rapport.md). Les failles connues de Roundcube sont couvertes
     # par Trivy et par la veille de version.
     bloquant: false
+
+  zap:
+    libelle: OWASP ZAP (DAST, baseline + scan authentifié)
+    format: zap
+    rapport: rapport-zap/zap-report.json
+    bloquant: true

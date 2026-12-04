@@ -1,0 +1,162 @@
+# Plan OWASP ZAP (Automation Framework) — phase 8, DAST du webmail.
+# Image : zaproxy/zap-stable:2.17.1 (épinglée par empreinte dans deploy-dast.yml).
+# Lancement (voir deploy-dast.yml) :
+#   docker run --network host --shm-size=2g … zap.sh -cmd -port 8099 -autorun <plan>
+#   (-port 8099 : le proxy interne de ZAP ne doit pas prendre le 8080 du webmail)
+#
+# Variables :
+#   ZAP_CIBLE   URL du webmail vue par ZAP, sans « / » final (ex. http://localhost:8080).
+#               Remplacée par sed AVANT le lancement : ZAP ne substitue pas les variables
+#               partout (constaté sur l'URL de vérification de session).
+#   ZAP_COOKIE  en-tête Cookie d'une session Roundcube ouverte par scripts/zap_session.py,
+#               substitué par ZAP au lancement (jamais écrit sur disque).
+#
+# Authentification (« plan B », documenté dans docs/rapport.md, phase 8) : la méthode
+# « browser-based » de ZAP se connecte bien à Roundcube, mais ZAP ne réutilise pas la
+# session obtenue (insight.auth.failure = 100 %, scan réalisé en fait sans session).
+# La connexion est donc faite par scripts/zap_session.py (jeton CSRF _token, POST
+# _task=login) et ZAP injecte le cookie de session dans ses requêtes (job replacer).
+# Le cookie roundcube_sessauth reste valide de 30 à 45 min : largement plus que le scan.
+#
+# Déroulé :
+#   1. baseline (passif, SANS session)  : exploration + analyse passive → zap-baseline.*
+#   2. scan authentifié (AVEC session)  : exploration des pages connectées, puis scan
+#                                         actif limité dans le temps
+#   3. rapports finaux                  : zap-report.html / .json / .sarif.json (security gate)
+env:
+  contexts:
+    - name: webmail-public
+      urls: ["${ZAP_CIBLE}/"]
+      includePaths: ["${ZAP_CIBLE}.*"]
+      excludePaths:
+        - ".*_task=logout.*"
+        - ".*_action=logout.*"
+
+    - name: webmail-connecte
+      urls: ["${ZAP_CIBLE}/?_task=mail&_mbox=INBOX"]
+      includePaths: ["${ZAP_CIBLE}.*"]
+      # Jamais rejouées ni attaquées : elles fermeraient la session (déconnexion, nouvelle
+      # connexion) ou détruiraient les données de test (suppression, purge, déplacement).
+      excludePaths:
+        - ".*_task=logout.*"
+        - ".*_action=logout.*"
+        - ".*_task=login.*"
+        - ".*_action=(delete|purge|expunge|move|delete-folder|delete-identity|delete-response|group-delete).*"
+
+  parameters:
+    failOnError: true
+    failOnWarning: false
+    progressToStdout: true
+
+jobs:
+  - type: passiveScan-config
+    parameters:
+      maxAlertsPerRule: 10
+      scanOnlyInScope: true
+
+  # Toutes les requêtes de ZAP portent ce User-Agent (y compris celles du scan actif,
+  # que l'option -config ne couvre pas) : Grafana/Loki isolent ainsi le trafic d'attaque.
+  - type: replacer
+    name: user-agent-zap
+    parameters:
+      deleteAllRules: true
+    rules:
+      - description: "User-Agent du scanner"
+        matchType: req_header
+        matchString: User-Agent
+        matchRegex: false
+        replacementString: "Mozilla/5.0 (compatible; OWASP-ZAP-DAST; webmail-devsecops)"
+
+  # ------------------------------------------------------------ 1. baseline (passif)
+  - type: spider
+    name: exploration-publique
+    parameters:
+      context: webmail-public
+      maxDuration: 2
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 5
+
+  - type: report
+    name: rapport-baseline-html
+    parameters:
+      template: modern
+      reportDir: /zap/wrk/rapports
+      reportFile: zap-baseline.html
+      reportTitle: "ZAP baseline (passif, sans session) — Webmail DevSecOps"
+
+  - type: report
+    name: rapport-baseline-json
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk/rapports
+      reportFile: zap-baseline.json
+
+  # ------------------------------------------------------------ 2. scan authentifié
+  # À partir d'ici, chaque requête vers le webmail porte le cookie de session.
+  - type: replacer
+    name: session-roundcube
+    parameters:
+      deleteAllRules: false        # garde la règle User-Agent
+    rules:
+      - description: "Session Roundcube (scripts/zap_session.py)"
+        url: "${ZAP_CIBLE}.*"
+        matchType: req_header
+        matchString: Cookie
+        matchRegex: false
+        replacementString: "${ZAP_COOKIE}"
+        tokenProcessing: false
+
+  - type: spider
+    name: exploration-connectee
+    parameters:
+      context: webmail-connecte
+      url: "${ZAP_CIBLE}/?_task=mail&_mbox=INBOX"
+      maxDuration: 3
+      # Pas de soumission de formulaire : Roundcube lit _task=login aussi dans le CORPS
+      # d'un POST, que les exclusions d'URL ne voient pas. Le formulaire de connexion
+      # rempli par ZAP (« ZAP ») a fermé la session au bout de 6 min lors du 1er essai.
+      postForm: false
+
+  # Exploration AJAX (navigateur) volontairement absente : testée, elle découvre des
+  # URL supplémentaires, mais ZAP reste bloqué plusieurs minutes à la fermeture de
+  # Firefox, ce qui rend la pipeline instable. Limite de couverture documentée.
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 5
+
+  - type: activeScan
+    name: scan-actif-connecte
+    parameters:
+      context: webmail-connecte
+      maxRuleDurationInMins: 1     # aucune règle ne monopolise le temps
+      maxScanDurationInMins: 10    # limite totale du scan actif
+      threadPerHost: 4
+
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 5
+
+  # ------------------------------------------------------------ 3. rapports finaux
+  - type: report
+    name: rapport-html
+    parameters:
+      template: modern
+      reportDir: /zap/wrk/rapports
+      reportFile: zap-report.html
+      reportTitle: "ZAP — baseline + scan authentifié — Webmail DevSecOps"
+
+  - type: report
+    name: rapport-json
+    parameters:
+      template: traditional-json
+      reportDir: /zap/wrk/rapports
+      reportFile: zap-report.json
+
+  - type: report
+    name: rapport-sarif
+    parameters:
+      template: sarif-json
+      reportDir: /zap/wrk/rapports
+      reportFile: zap-report.sarif.json   # ZAP ajoute « .json » de toute façon

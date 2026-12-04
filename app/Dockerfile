@@ -35,7 +35,11 @@ RUN set -eux; \
     grep -q '^Listen 8080$' /etc/apache2/ports.conf; \
     grep -q '<VirtualHost \*:8080>' /etc/apache2/sites-available/000-default.conf; \
     mkdir -p /tmp/roundcube-temp; \
-    chown www-data:www-data /tmp/roundcube-temp
+    chown www-data:www-data /tmp/roundcube-temp; \
+    # Pas de version d'Apache ni de Debian dans les en-têtes et les pages d'erreur
+    # (phase 8, alerte ZAP 10009 « In Page Banner Information Leak »).
+    printf 'ServerTokens Prod\nServerSignature Off\n' > /etc/apache2/conf-available/zz-masquage.conf; \
+    a2enconf zz-masquage
 
 # Les fichiers *.php de /var/roundcube/config/ sont inclus automatiquement
 # par le script de démarrage de l'image officielle.

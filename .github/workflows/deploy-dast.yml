@@ -1,0 +1,191 @@
+# Pipeline DAST (phase 8) : déploie la pile applicative dans le runner, l'attaque avec
+# OWASP ZAP (baseline passif + scan authentifié), puis applique la politique.
+#
+# Déclencheurs :
+#  - après une exécution RÉUSSIE de « Sécurité » sur main (workflow_run) : on n'attaque
+#    que ce qui a déjà passé la security gate statique ; l'exécution planifiée du lundi
+#    de « Sécurité » déclenche donc aussi un DAST hebdomadaire ;
+#  - sur pull request vers main ; manuellement (workflow_dispatch).
+#
+# Épinglage : actions par SHA, image ZAP par version + empreinte sha256.
+name: Déploiement et DAST
+
+on:
+  workflow_run:
+    workflows: ["Sécurité"]
+    types: [completed]
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dast-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZAP_IMAGE: "zaproxy/zap-stable:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
+  # Commit analysé : celui de l'exécution « Sécurité » qui a réussi, sinon celui de l'événement.
+  COMMIT: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  zap:
+    name: Déploiement + OWASP ZAP
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write   # envoi SARIF vers l'onglet Security
+      actions: read
+    steps:
+      - name: Récupération du code analysé
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - name: Fichier .env éphémère (secrets aléatoires, jamais publiés)
+        run: |
+          cp .env.example .env
+          des_key=$(openssl rand -hex 12)            # 24 caractères
+          pg=$(openssl rand -hex 16); test_pw=$(openssl rand -hex 12); alert_pw=$(openssl rand -hex 12)
+          for v in "$des_key" "$pg" "$test_pw" "$alert_pw"; do echo "::add-mask::$v"; done
+          # Remplacement « variable=valeur » par une fonction : écrire le nom de la clé DES
+          # suivi de « = » dans ce fichier déclencherait la règle Gitleaks roundcube-des-key.
+          definir() { sed -i "s|^$1=.*|$1=$2|" .env; }
+          definir POSTGRES_PASSWORD "$pg"
+          definir ROUNDCUBEMAIL_DES_KEY "$des_key"
+          definir TEST_USER_PASSWORD "$test_pw"
+          definir ALERT_MAILBOX_PASSWORD "$alert_pw"
+          {
+            echo "ZAP_UTILISATEUR=$(grep ^TEST_USER_LOGIN= .env | cut -d= -f2)@$(grep ^MAIL_DOMAIN= .env | cut -d= -f2)"
+            echo "ZAP_MOT_DE_PASSE=$test_pw"   # masqué ci-dessus, lu par zap_session.py
+          } >> "$GITHUB_ENV"
+
+      - name: Déploiement de la pile applicative (Traefik, Roundcube, PostgreSQL, GreenMail)
+        run: |
+          docker compose -f docker-compose.app.yml up -d --build --wait --wait-timeout 300
+          docker compose -f docker-compose.app.yml ps --format 'table {{.Service}}\t{{.Status}}'
+          curl -fsS -o /dev/null -w "Webmail : HTTP %{http_code}\n" http://localhost:8080/
+
+      - name: Téléchargement de l'image ZAP (épinglée)
+        run: docker pull -q "$ZAP_IMAGE"
+
+      - name: OWASP ZAP (Automation Framework, security/zap/automation.yaml)
+        env:
+          CIBLE: http://localhost:8080
+        run: |
+          mkdir -p reports/zap "$RUNNER_TEMP/zap-plan" && chmod 777 reports/zap
+          # URL de la cible écrite dans une copie du plan (ZAP ne substitue pas les
+          # variables partout) ; le cookie reste une variable d'environnement.
+          sed "s#\${ZAP_CIBLE}#$CIBLE#g" security/zap/automation.yaml > "$RUNNER_TEMP/zap-plan/automation.yaml"
+          # Plan B d'authentification : session Roundcube ouverte par le script, cookie
+          # injecté par le job « replacer » de ZAP (voir docs/rapport.md, phase 8).
+          ZAP_COOKIE=$(python3 scripts/zap_session.py --cible "$CIBLE")
+          echo "::add-mask::$ZAP_COOKIE"
+          export ZAP_COOKIE
+          set +e
+          # Réseau hôte : ZAP vise http://localhost:8080 comme un navigateur (même IP que
+          # le script, exigé par ip_check) ; son proxy interne écoute sur 8099.
+          docker run --rm --network host --shm-size=2g \
+            -v "$RUNNER_TEMP/zap-plan:/zap/wrk/config:ro" \
+            -v "$PWD/reports/zap:/zap/wrk/rapports" \
+            -e ZAP_COOKIE \
+            "$ZAP_IMAGE" zap.sh -cmd -port 8099 \
+            -config "network.connection.defaultUserAgent=Mozilla/5.0 (compatible; OWASP-ZAP-DAST; webmail-devsecops)" \
+            -autorun /zap/wrk/config/automation.yaml
+          code=$?
+          set -e
+          # Code 2 = avertissements du plan (non bloquants) ; 1 = erreur du plan : le scan
+          # n'est pas fiable, on échoue.
+          echo "Code de sortie ZAP : $code"
+          [ "$code" -eq 0 ] || [ "$code" -eq 2 ]
+          # La session doit avoir tenu jusqu'au bout, sinon le scan « authentifié » a en
+          # réalité tourné déconnecté : on échoue plutôt que de publier un faux vert.
+          python3 scripts/zap_session.py --cible "$CIBLE" --verifier "$ZAP_COOKIE"
+          ls -l reports/zap
+
+      - name: Journaux de la pile pendant l'attaque
+        if: ${{ always() }}
+        run: |
+          mkdir -p reports/journaux
+          for s in traefik roundcube; do
+            docker compose -f docker-compose.app.yml logs --no-color "$s" > "reports/journaux/$s.log" 2>&1 || true
+          done
+          echo "Requêtes vues par Traefik : $(grep -c '"RequestMethod"' reports/journaux/traefik.log || true)"
+
+      - name: Publication des rapports ZAP
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rapport-zap
+          path: reports/zap/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publication des journaux
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journaux-dast
+          path: reports/journaux/
+          retention-days: 14
+
+      - name: Envoi SARIF vers l'onglet Security
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: reports/zap/zap-report.sarif.json
+          category: zap
+
+      - name: Arrêt de la pile
+        if: ${{ always() }}
+        run: docker compose -f docker-compose.app.yml down -v
+
+  security-gate-dast:
+    name: Security gate DAST (ZAP)
+    needs: [zap]
+    if: ${{ always() && needs.zap.result != 'skipped' }}   # rapport absent = blocage (fail-closed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Récupération du code (script, politique, exceptions)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Dépendances du script
+        run: python -m pip install --disable-pip-version-check -r scripts/requirements-gate.txt
+
+      - name: Téléchargement du rapport ZAP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true      # absent : la gate bloque d'elle-même (rapport manquant)
+        with:
+          name: rapport-zap
+          path: reports/rapport-zap
+
+      - name: Application de la politique (profil dast + security/exceptions.yml)
+        run: |
+          python scripts/security_gate.py \
+            --politique security/policy.yml \
+            --profil dast \
+            --rapports reports \
+            --sortie reports/gate \
+            --resume "$GITHUB_STEP_SUMMARY"
+
+      - name: Publication de la décision
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-gate-dast
+          path: reports/gate/
+          if-no-files-found: warn
+          retention-days: 30

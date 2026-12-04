@@ -55,6 +55,10 @@ TABLEAUX = (("dsw-infrastructure", "05-dashboard-infrastructure.png"),
 # Captures disponibles (option --seulement) ; les captures d'alertes ne sont pas prises par défaut.
 CAPTURES_DEFAUT = ("prometheus", "loki", "service-graph", "dashboards")
 CAPTURES_ALERTES = ("alertes-prometheus", "alertmanager", "dashboard-securite-alertes", "mail-alerte")
+# Phase 8 (DAST) : à prendre juste après un scan ZAP local (scripts : voir docs/scenarios-demo.md).
+CAPTURES_DAST = ("zap-rapport", "loki-zap", "dashboards-zap")
+# Requêtes de ZAP, reconnues à leur User-Agent (option -config de deploy-dast.yml).
+FILTRE_ZAP = '{service="traefik", log_type="access"} |= "OWASP-ZAP-DAST"'
 
 # Comptes visés par les tentatives de connexion échouées simulées.
 COMPTES_ESSAYES = ("admin", "root", "postmaster", "test")
@@ -265,6 +269,46 @@ def capture_tableau(page: Page, uid: str, nom: str, pleine_hauteur: bool = True)
     page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
 
 
+# ------------------------------------------------------------------ DAST (phase 8)
+def capture_rapport_zap(page: Page, rapport: Path, nom: str) -> None:
+    """Rapport HTML ZAP (modèle « modern ») : synthèse par niveau de risque et liste des
+    alertes (types, niveaux, nombre d'instances), sans le graphique d'en-tête."""
+    page.set_viewport_size({"width": LARGEUR, "height": 1500})
+    page.goto(rapport.resolve().as_uri())
+    page.wait_for_load_state("networkidle")
+    page.get_by_text("Summary of Alerts").first.evaluate("e => e.scrollIntoView({block: 'start'})")
+    page.wait_for_timeout(1000)
+    capturer(page, nom, pleine_page=False)
+    page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
+
+
+def capture_loki_zap(page: Page, depuis: str) -> None:
+    """Explore Loki : requêtes de ZAP vues par Traefik, par code de statut HTTP."""
+    expr = f"sum by (status) (count_over_time({FILTRE_ZAP} [1m]))"
+    page.goto(url_explore("loki", "loki", {"expr": expr, "queryType": "range"}, depuis=depuis))
+    page.get_by_text('{status="200"}').first.wait_for(timeout=30000)   # légende du graphique
+    preparer_explore(page)
+    page.wait_for_timeout(2500)
+    capturer(page, "24-grafana-loki-attaque-zap.png", pleine_page=False)
+
+
+def capture_tableau_periode(page: Page, uid: str, nom: str, depuis: str) -> None:
+    """Comme capture_tableau, sur la période du scan (« depuis » → maintenant)."""
+    global_url = f"{GRAFANA}/d/{uid}?orgId=1&from={depuis}&to=now&kiosk"
+    page.goto(global_url)
+    page.locator(".react-grid-layout, [data-testid='dashboard-grid']").first.wait_for(timeout=30000)
+    page.wait_for_timeout(2000)
+    hauteur = page.evaluate("""() => Math.max(document.documentElement.scrollHeight,
+        ...[...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 5
+            && getComputedStyle(e).overflowY.match(/auto|scroll/)).map(e => e.scrollHeight + e.getBoundingClientRect().top))""")
+    page.set_viewport_size({"width": LARGEUR, "height": int(hauteur) + 20})
+    page.wait_for_timeout(1500)
+    page.locator("[aria-label='Panel loading bar']").first.wait_for(state="detached", timeout=30000)
+    page.wait_for_timeout(2500)
+    capturer(page, nom)
+    page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
+
+
 # ------------------------------------------------------------------ alerting
 def capture_alertes_prometheus(page: Page) -> None:
     """Page Alerts de Prometheus, limitée aux règles déclenchées, détails dépliés."""
@@ -329,10 +373,15 @@ def main() -> None:
     parser.add_argument("--attente", type=int, default=30, help="secondes d'attente après le trafic (défaut : 30)")
     parser.add_argument("--visible", action="store_true", help="afficher le navigateur")
     parser.add_argument("--seulement", help="captures à prendre, séparées par des virgules, parmi : "
-                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES) + " (défaut : les 4 premières)")
+                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST) + " (défaut : les 4 premières)")
+    parser.add_argument("--rapport-zap-avant", default="reports/zap-avant/zap-report.html",
+                        help="rapport HTML ZAP avant corrections (capture 23)")
+    parser.add_argument("--rapport-zap", default="reports/zap-local/zap-report.html",
+                        help="rapport HTML ZAP après corrections (capture 29)")
+    parser.add_argument("--depuis", default="now-1h", help="début de période des captures DAST (défaut : now-1h)")
     args = parser.parse_args()
     cles = args.seulement.split(",") if args.seulement else list(CAPTURES_DEFAUT)
-    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES)
+    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST)
     if inconnues:
         parser.error(f"capture inconnue : {', '.join(sorted(inconnues))}")
 
@@ -355,7 +404,10 @@ def main() -> None:
         try:
             if "prometheus" in cles:
                 capture_prometheus(page)
-            if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes"} & set(cles):
+            if "zap-rapport" in cles:
+                capture_rapport_zap(page, RACINE / args.rapport_zap_avant, "23-zap-rapport-avant-corrections.png")
+                capture_rapport_zap(page, RACINE / args.rapport_zap, "29-zap-rapport-apres-corrections.png")
+            if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes", "loki-zap", "dashboards-zap"} & set(cles):
                 connexion_grafana(page, env)
             if "loki" in cles:
                 visite_fraiche(navigateur, env)
@@ -373,6 +425,11 @@ def main() -> None:
                 capture_alertmanager(page)
             if "dashboard-securite-alertes" in cles:
                 capture_tableau(page, "dsw-securite", "10-dashboard-securite-alertes.png", pleine_hauteur=False)
+            if "loki-zap" in cles:
+                capture_loki_zap(page, args.depuis)
+            if "dashboards-zap" in cles:
+                capture_tableau_periode(page, "dsw-securite", "25-dashboard-securite-attaque-zap.png", args.depuis)
+                capture_tableau_periode(page, "dsw-application", "26-dashboard-application-attaque-zap.png", args.depuis)
             if "mail-alerte" in cles:
                 capture_mails(navigateur, env)
         except PWTimeout as exc:
