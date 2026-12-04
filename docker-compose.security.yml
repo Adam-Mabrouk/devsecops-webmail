@@ -135,6 +135,31 @@ services:
       - defectdojo_redis:/data
     mem_limit: 128m
 
+  # Exporter Prometheus : DefectDojo (API, compte exporter-metriques sans droits
+  # d'administration), security/exceptions.yml et API GitHub publique. Seul service sur les
+  # deux réseaux : Prometheus (webmail-net) le collecte sans voir DefectDojo.
+  security-exporter:
+    build: observability/security-exporter
+    image: webmail-devsecops/security-exporter:1.0.0
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    depends_on:
+      nginx: {condition: service_healthy}
+    environment:
+      DD_URL: http://defectdojo:8080
+      DD_TOKEN: ${DD_EXPORTER_TOKEN:-}     # créé par : python scripts/sync_defectdojo.py --init-lecteur
+      DD_PRODUIT: Webmail Roundcube
+      GITHUB_DEPOT: Adam-Mabrouk/devsecops-webmail
+      GITHUB_BRANCHE: main
+      WORKFLOWS: security.yml,deploy-dast.yml
+      EXCEPTIONS: /config/exceptions.yml
+    volumes:
+      - ./security/exceptions.yml:/config/exceptions.yml:ro
+    networks: [defectdojo, webmail]
+    mem_limit: 64m
+
 networks:
   defectdojo:
     name: defectdojo-net

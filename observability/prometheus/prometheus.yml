@@ -66,6 +66,13 @@ scrape_configs:
         labels: {cible: "PostgreSQL"}
     relabel_configs: *blackbox_relabel
 
+  # --- Sécurité (phase 9) : DefectDojo, exceptions.yml, GitHub Actions ---
+  # Démarré avec docker-compose.security.yml ; absent = cible « down », sans autre effet.
+  - job_name: security-exporter
+    scrape_interval: 60s          # les sources ne changent pas plus vite
+    static_configs:
+      - targets: ["security-exporter:9120"]
+
   # --- Pile d'observabilité elle-même ---
   - job_name: prometheus
     static_configs:

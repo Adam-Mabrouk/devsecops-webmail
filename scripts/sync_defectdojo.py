@@ -267,16 +267,27 @@ def synchroniser_exceptions(dd: DefectDojo, chemin: Path, proprietaire: int, ali
 
 # ------------------------------------------------------------------ compte de l'exporter
 def init_lecteur(dd: DefectDojo, url: str) -> None:
-    """Compte sans droits d'administration pour l'exporter Prometheus."""
+    """Compte sans droits d'administration pour l'exporter Prometheus (rôle Reader)."""
     nom = "exporter-metriques"
     mot_de_passe = secrets.token_urlsafe(24)
-    existant = dd.premier("users/", {"username": nom})
-    if existant:
-        dd.appel("PATCH", f"users/{existant['id']}/", {"password": mot_de_passe, "is_superuser": False, "is_staff": False})
-    else:
+    if not dd.premier("users/", {"username": nom}):
         dd.appel("POST", "users/", {"username": nom, "email": "exporter@webmail.local", "first_name": "Exporter",
                                     "last_name": "Prometheus", "is_active": True, "is_staff": False,
                                     "is_superuser": False, "password": mot_de_passe})
+    # Accès au type de produit (liste « authorized_users ») : un utilisateur ni superuser ni
+    # staff peut lire ses produits, mais pas supprimer ni administrer. DefectDojo 3.5 (édition
+    # libre) ne gère plus les rôles par produit et n'expose ni cette liste ni le changement de
+    # mot de passe dans l'API : console Django, code (et mot de passe) sur l'entrée standard.
+    code = "\n".join([
+        "from dojo.models import Dojo_User, Product_Type",
+        f"u = Dojo_User.objects.get(username={nom!r})",
+        f"u.set_password({mot_de_passe!r}); u.is_superuser = False; u.is_staff = False; u.save()",
+        f"pt, _ = Product_Type.objects.get_or_create(name={TYPE_PRODUIT!r})",
+        "pt.authorized_users.add(u)",
+        "",
+    ])
+    subprocess.run(["docker", "compose", "-f", str(RACINE / "docker-compose.security.yml"), "exec", "-T", "uwsgi",
+                    "python", "manage.py", "shell"], input=code, text=True, check=True, capture_output=True)
     jeton = DefectDojo.connexion(url, nom, mot_de_passe)
     ecrire_env("DD_EXPORTER_TOKEN", jeton)
     lecture = DefectDojo(url, jeton).appel("GET", "findings/", params={"limit": 1})
