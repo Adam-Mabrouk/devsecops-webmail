@@ -206,17 +206,18 @@ def identifiants(f: dict, alias: dict[str, str]) -> set[str]:
 
 
 def alias_zap(dossier: Path) -> dict[str, str]:
-    """Titre d'alerte -> alertRef (ex. « CSP: Script-SRC Unsafe-Eval » -> 10055-10).
+    """Titre d'alerte (en minuscules) -> alertRef (ex. « csp: script-src unsafe-eval » -> 10055-10).
 
     L'analyseur ZAP de DefectDojo ne garde que le pluginid (10055), commun à toutes les
-    variantes CSP ; les exceptions visent l'alertRef précis : on le relit dans le rapport XML.
+    variantes CSP ; les exceptions visent l'alertRef précis : on le relit dans le rapport
+    JSON du même scan (pas d'analyse XML : Semgrep, use-defused-xml-parse).
     """
-    rapport = dossier / "deploy-dast" / "rapport-zap" / "zap-report.xml"
+    rapport = dossier / "deploy-dast" / "rapport-zap" / "zap-report.json"
     if not rapport.exists():
         return {}
-    import xml.etree.ElementTree as ET   # rapport produit par notre propre pipeline
-    return {(a.findtext("alert") or a.findtext("name") or "").strip().casefold(): a.findtext("alertRef")
-            for a in ET.parse(rapport).iter("alertitem") if a.findtext("alertRef")}
+    sites = json.loads(rapport.read_text(encoding="utf-8")).get("site") or []
+    return {(a.get("alert") or a.get("name") or "").strip().casefold(): a["alertRef"]
+            for site in sites for a in site.get("alerts") or [] if a.get("alertRef")}
 
 
 def synchroniser_exceptions(dd: DefectDojo, chemin: Path, proprietaire: int, alias: dict[str, str]) -> list[str]:
