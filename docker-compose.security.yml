@@ -1,0 +1,148 @@
+# Pile de gestion des vulnérabilités (phase 9) : DefectDojo + exporter de métriques de sécurité.
+# Démarrage (après les deux autres piles) :
+#   docker compose -f docker-compose.security.yml up -d --wait
+#
+# DefectDojo 3.5.400 d'après le docker-compose.yml officiel, adapté :
+#  - images tirées de Docker Hub (le registre registry.defectdojo.com journalise chaque
+#    téléchargement avec l'adresse IP), épinglées par version ET empreinte ;
+#  - tous les secrets dans .env (le compose officiel a des valeurs par défaut publiques) ;
+#  - limites mémoire, no-new-privileges, interface sur 127.0.0.1:8081 uniquement ;
+#  - réseau interne « defectdojo » : seul l'exporter rejoint aussi webmail-net (Prometheus).
+
+name: webmail-security
+
+x-dd-image: &dd-image docker.io/defectdojo/defectdojo-django:3.5.400@sha256:a12f8fc37b7e2cb0b3d42d05d52f7d2dff9a8c9231f7311997f960f6e06dce29
+
+x-dd-env: &dd-env
+  DD_DATABASE_URL: postgresql://defectdojo:${DD_DATABASE_PASSWORD:?Définir DD_DATABASE_PASSWORD dans .env}@postgres:5432/defectdojo
+  DD_CELERY_BROKER_URL: redis://valkey:6379/0
+  DD_CACHE_URL: redis://valkey:6379/1
+  DD_SECRET_KEY: ${DD_SECRET_KEY:?Définir DD_SECRET_KEY dans .env}
+  DD_CREDENTIAL_AES_256_KEY: ${DD_CREDENTIAL_AES_256_KEY:?Définir DD_CREDENTIAL_AES_256_KEY dans .env (32 caractères)}
+  DD_DATABASE_READINESS_TIMEOUT: "60"
+  # Navigateur (127.0.0.1:8081) et exporter (http://defectdojo:8080 sur le réseau interne).
+  DD_ALLOWED_HOSTS: localhost,127.0.0.1,defectdojo
+  DD_CSRF_TRUSTED_ORIGINS: http://localhost:8081,http://127.0.0.1:8081
+
+x-commun: &commun
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  networks: [defectdojo]
+
+services:
+  nginx:
+    <<: *commun
+    image: docker.io/defectdojo/defectdojo-nginx:3.5.400@sha256:70f4deca882229ae98ea050b7d5fec0ea9fa1d0d68624ac035d1b7cdeec29f08
+    depends_on:
+      uwsgi: {condition: service_started}
+    environment:
+      DD_UWSGI_HOST: uwsgi
+      DD_UWSGI_PORT: "3031"
+    volumes:
+      - defectdojo_media:/usr/share/nginx/html/media
+    ports:
+      - "127.0.0.1:8081:8080"
+    networks:
+      defectdojo:
+        aliases: [defectdojo]
+    mem_limit: 128m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/login"]
+      interval: 15s
+      timeout: 5s
+      start_period: 120s
+      retries: 10
+
+  uwsgi:
+    <<: *commun
+    image: *dd-image
+    depends_on:
+      initializer: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_started}
+    entrypoint: ['/wait-for-it.sh', 'postgres:5432', '-t', '30', '--', '/entrypoint-uwsgi.sh']
+    environment:
+      <<: *dd-env
+      DD_DEBUG: "False"
+    volumes:
+      - defectdojo_media:/app/media
+    mem_limit: 1g
+
+  celerybeat:
+    <<: *commun
+    image: *dd-image
+    depends_on:
+      initializer: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_started}
+    entrypoint: ['/wait-for-it.sh', 'postgres:5432', '-t', '30', '--', '/entrypoint-celery-beat.sh']
+    environment: *dd-env
+    mem_limit: 384m
+
+  celeryworker:
+    <<: *commun
+    image: *dd-image
+    depends_on:
+      initializer: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      valkey: {condition: service_started}
+    entrypoint: ['/wait-for-it.sh', 'postgres:5432', '-t', '30', '--', '/entrypoint-celery-worker.sh']
+    environment: *dd-env
+    volumes:
+      - defectdojo_media:/app/media
+    mem_limit: 1g
+
+  # Crée le schéma et le compte administrateur, puis s'arrête.
+  initializer:
+    image: *dd-image
+    security_opt: ["no-new-privileges:true"]
+    networks: [defectdojo]
+    restart: "no"
+    depends_on:
+      postgres: {condition: service_healthy}
+    entrypoint: ['/wait-for-it.sh', 'postgres:5432', '--', '/entrypoint-initializer.sh']
+    environment:
+      <<: *dd-env
+      DD_ADMIN_USER: ${DD_ADMIN_USER:-admin}
+      DD_ADMIN_PASSWORD: ${DD_ADMIN_PASSWORD:?Définir DD_ADMIN_PASSWORD dans .env}
+      DD_ADMIN_MAIL: admin@webmail.local
+      DD_ADMIN_FIRST_NAME: Admin
+      DD_ADMIN_LAST_NAME: DefectDojo
+      DD_INITIALIZE: "true"
+    mem_limit: 1g
+
+  postgres:
+    <<: *commun
+    image: postgres:18.6-alpine@sha256:9ba53c7d41ea093baf5c1ba635ba5434c4f979880527d49bb7d9237d3193085b
+    environment:
+      PGDATA: /var/lib/postgresql/data
+      POSTGRES_DB: defectdojo
+      POSTGRES_USER: defectdojo
+      POSTGRES_PASSWORD: ${DD_DATABASE_PASSWORD:?Définir DD_DATABASE_PASSWORD dans .env}
+    volumes:
+      - defectdojo_postgres:/var/lib/postgresql/data
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U defectdojo -d defectdojo"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    <<: *commun
+    image: valkey/valkey:9.1.2-alpine@sha256:48332870af354a799964c0012ae1194a0bf2bf894eb508f945810596dc2d8d11
+    volumes:
+      - defectdojo_redis:/data
+    mem_limit: 128m
+
+networks:
+  defectdojo:
+    name: defectdojo-net
+  webmail:
+    name: webmail-net
+    external: true     # créé par docker-compose.app.yml
+
+volumes:
+  defectdojo_postgres: {}
+  defectdojo_media: {}
+  defectdojo_redis: {}
