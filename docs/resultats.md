@@ -190,16 +190,40 @@ Analyse détaillée des vulnérabilités et captures 13 à 15 : voir [rapport.md
 
 ### Captures
 
-Reconstitutions locales à partir de l'API GitHub (`scripts/captures_github.py`), le dépôt privé n'étant pas accessible au navigateur automatisé.
+Remplacées en phase 7 par de vraies captures des pages publiques : voir plus bas.
 
-**Jobs de l'exécution** (et refus de l'envoi SARIF dans les annotations)
+## Phase 7 — Politique de blocage
 
-![Jobs GitHub Actions](captures/13-github-actions-jobs.png)
+| Vérification | Résultat |
+|---|---|
+| Gitleaks, historique complet de toutes les branches | 0 fuite (configuration du projet et règles par défaut) |
+| Valeurs du `.env` local dans l'historique | Aucune, hormis `DEFECTDOJO_URL` (URL locale, pas un secret) |
+| Visibilité du dépôt | `PUBLIC` |
+| Push direct sur `main` | Refusé (`GH006`) |
+| Envoi SARIF | 4/4 « Analysis upload status is complete » ; 771 alertes sur `main` |
+| Gate : 4 cas d'exception invalide (expirée, trop longue, secret, incomplète) | 4/4 bloquent |
+| Roundcube sans root | `uid=33(www-data)`, `CapEff: 0`, `NoNewPrivs: 1` ; connexion, pièce jointe et envoi OK ; 7/7 sondes UP |
+| Trivy fs après correction | 0 résultat (`DS-0002` corrigé) |
+| PR #1 et PR #2 | Vertes, fusionnées (`ddcef4b`, `c216b2e`) |
+| PR #3 (secret factice) | Gate en échec (1 Critical Gitleaks), `mergeStateStatus: BLOCKED`, fermée, branche supprimée |
+| PR #4 (documentation) | Bloquée par Gitleaks : valeur du secret factice recopiée dans le rapport ; fermée, remplacée par la PR #5 |
 
-**Job Summary de la security gate**
+Captures 13 à 19 et liste des captures à prendre avec un compte connecté : voir [rapport.md](rapport.md#phase-7--politique-de-blocage-et-gestion-des-risques).
 
-![Job Summary](captures/14-github-job-summary.png)
+### Captures
 
-**Artefacts**
+Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (14, 19), car GitHub ne l'affiche qu'aux utilisateurs connectés.
+
+![Exécution sur main](captures/13-github-actions-main.png)
+
+![Job Summary sur main](captures/14-github-job-summary.png)
 
 ![Artefacts](captures/15-github-artefacts.png)
+
+![Exécution bloquée](captures/16-github-run-bloque.png)
+
+![Checks de la PR bloquée](captures/17-github-pr-bloquee-checks.png)
+
+![Secret signalé dans la PR](captures/18-github-pr-secret-detecte.png)
+
+![Job Summary bloqué](captures/19-github-job-summary-bloque.png)

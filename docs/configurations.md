@@ -334,3 +334,80 @@ Le dépôt étant privé, Playwright ne peut pas ouvrir les pages d'Actions. Le 
 .venv\Scripts\python scripts/captures_github.py            # dernière exécution de security.yml
 .venv\Scripts\python scripts/captures_github.py --run <id>
 ```
+
+## Phase 7 — Politique de blocage
+
+### Dépôt et protection de `main`
+
+```powershell
+gh repo edit --visibility public --accept-visibility-change-consequences
+gh api -X PUT repos/Adam-Mabrouk/devsecops-webmail/branches/main/protection --input protection.json
+gh api repos/Adam-Mabrouk/devsecops-webmail/branches/main/protection   # vérifier
+```
+
+`protection.json` :
+
+```json
+{
+  "required_status_checks": { "strict": true,
+    "checks": [ { "context": "Security gate (politique de blocage)", "app_id": 15368 } ] },
+  "enforce_admins": true,
+  "required_pull_request_reviews": { "required_approving_review_count": 0, "dismiss_stale_reviews": true },
+  "restrictions": null,
+  "allow_force_pushes": false,
+  "allow_deletions": false,
+  "required_conversation_resolution": true
+}
+```
+
+Le nom du check est le `name:` du job `security-gate` : le renommer imposerait de mettre à jour la protection, sinon toutes les PR resteraient en attente d'un check qui n'arrive jamais. `app_id` 15368 = GitHub Actions.
+
+### `security/exceptions.yml`
+
+```yaml
+exceptions:
+  - reference: libxml2-critique          # nom court affiché dans le Job Summary
+    ids: [CVE-2026-6653]                 # CVE ou identifiants de règle (obligatoire)
+    outils: [trivy-image]                # facultatif
+    composants: [libxml2]                # facultatif (paquet, fichier)
+    justification: …                     # obligatoire
+    mesures: …                           # facultatif
+    accepte_par: Adam Mabrouk (…)        # obligatoire
+    date: 2026-12-04                     # obligatoire
+    expiration: 2027-01-03               # obligatoire, ≤ date + durée max de la sévérité
+```
+
+Paramètres dans `security/policy.yml`, section `exceptions` : `fichier`, `duree_max_jours` (30 / 90 / 180 / 365), `alerte_avant_expiration_jours` (14), `outils_sans_exception` (`[gitleaks]`).
+
+```powershell
+# Squelette d'exceptions pour les Critical/High bloquants non couverts (à compléter à la main)
+python scripts/security_gate.py --rapports reports/run --proposer-exceptions
+# Simuler une date future (échéance des exceptions)
+$env:GATE_DATE = "2027-01-10"; python scripts/security_gate.py --rapports reports/run --sortie reports/gate
+```
+
+Sorties ajoutées : section « Risques acceptés » du Job Summary (responsable, échéance, nombre de résultats couverts, état), `exceptions` dans `resultat.json`, métrique `security_findings_accepted{severity}`.
+
+### Workflow `security.yml`
+
+- Envoi SARIF : `continue-on-error` retiré, remplacé par `if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository`.
+- `schedule: cron "0 6 * * 1"` : exécution chaque lundi sur `main`.
+
+### Image et compose (exécution sans root)
+
+| Fichier | Modification |
+|---|---|
+| `app/Dockerfile` | `Listen 8080`, `<VirtualHost *:8080>`, `/tmp/roundcube-temp` attribué à `www-data`, `USER 33:33`, `EXPOSE 8080`, healthcheck sur `localhost:8080` |
+| `docker-compose.app.yml` | `cap_drop: [ALL]`, `security_opt: ["no-new-privileges:true"]` pour `roundcube` |
+| `traefik/dynamic.yml` | Service `roundcube` → `http://roundcube:8080` |
+| `observability/prometheus/prometheus.yml` | Sonde « Roundcube (direct) » → `http://roundcube:8080/` |
+
+Après une modification de `traefik/dynamic.yml`, lancer `docker compose -f docker-compose.app.yml restart traefik` : la surveillance de fichier de Traefik ne voit pas les modifications faites depuis Windows.
+
+### Captures GitHub (`scripts/captures_github.py`, réécrit)
+
+Vraies captures Playwright des pages publiques (exécutions, artefacts, PR, checks), plus reconstitution marquée du Job Summary, réservé aux utilisateurs connectés.
+
+```powershell
+.venv\Scripts\python scripts/captures_github.py --run-main <id> --run-bloque <id> --pr <numéro>
+```
