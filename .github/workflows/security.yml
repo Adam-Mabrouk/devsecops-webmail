@@ -1,0 +1,263 @@
+# Pipeline de sécurité (phase 6) : secrets, SAST, SCA, scan d'image, puis security gate.
+#
+# Les quatre jobs d'analyse tournent en parallèle et ne font JAMAIS échouer la pipeline
+# sur des vulnérabilités (seulement si l'outil lui-même plante) : chacun publie ses
+# rapports (JSON + SARIF) en artefact. La décision est prise à un seul endroit, le job
+# « security-gate », qui applique security/policy.yml à tous les rapports.
+#
+# Épinglage : actions GitHub par SHA de commit (le tag est en commentaire), images
+# Docker des outils par version ET empreinte sha256, binaire Gitleaks vérifié par SHA-256.
+# Un tag peut être déplacé par un attaquant (ex. compromission des tags de trivy-action
+# en mars 2026) ; un SHA ou une empreinte, non. C'est aussi pourquoi Trivy est lancé
+# depuis son image officielle épinglée plutôt que par l'action trivy-action.
+name: Sécurité
+
+on:
+  push:
+    branches: ["**"]          # toute branche, dont main
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: securite-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  SEMGREP_IMAGE: "semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8"
+  TRIVY_IMAGE: "aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+
+jobs:
+  # ------------------------------------------------------------------ secrets
+  gitleaks:
+    name: Secrets (Gitleaks)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write   # envoi SARIF vers l'onglet Security
+      actions: read
+    steps:
+      - name: Récupération du code (historique complet)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0       # un secret supprimé reste dans l'historique : on scanne tous les commits
+
+      - name: Installation de Gitleaks (binaire vérifié par SHA-256)
+        run: |
+          curl -sSfL -o /tmp/gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks version
+
+      - name: Analyse de tout l'historique Git
+        run: |
+          mkdir -p reports
+          for format in json sarif; do
+            /tmp/gitleaks git . --config security/gitleaks.toml --redact --no-banner \
+              --exit-code 0 --report-format "$format" --report-path "reports/gitleaks.$format"
+          done
+          echo "Secrets détectés : $(jq length reports/gitleaks.json)"
+
+      - name: Publication des rapports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rapport-gitleaks
+          path: reports/gitleaks.*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Envoi SARIF vers l'onglet Security
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        continue-on-error: true   # dépôt privé sans GitHub Advanced Security : refusé, sans bloquer
+        with:
+          sarif_file: reports/gitleaks.sarif
+          category: gitleaks
+
+  # ------------------------------------------------------------------ SAST
+  semgrep:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Récupération du code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tests des règles personnalisées (security/semgrep/tests)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --test --metrics off --config security/semgrep/regles security/semgrep/tests
+
+      - name: Analyse du code du projet (bloquante)
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --metrics off --quiet \
+              --config p/php --config p/owasp-top-ten --config p/secrets \
+              --config security/semgrep/regles \
+              --json-output reports/semgrep.json --sarif-output reports/semgrep.sarif .
+          echo "Résultats : $(jq '.results | length' reports/semgrep.json)"
+
+      - name: Analyse du code amont de Roundcube (informative)
+        run: |
+          # Même version que l'image du projet : la ligne FROM de app/Dockerfile fait foi.
+          base=$(awk '/^FROM/ {print $2; exit}' app/Dockerfile)
+          docker create --name roundcube-src "$base" >/dev/null
+          docker cp roundcube-src:/usr/src/roundcubemail /tmp/roundcube-src
+          docker rm roundcube-src >/dev/null
+          rm -rf /tmp/roundcube-src/vendor        # dépendances : couvertes par Trivy
+          docker run --rm -v /tmp/roundcube-src:/code:ro -v "$PWD:/src" -w /code "$SEMGREP_IMAGE" \
+            semgrep scan --metrics off --quiet --timeout 30 \
+              --config p/php --config p/owasp-top-ten --config p/secrets \
+              --config /src/security/semgrep/regles \
+              --json-output /src/reports/semgrep-roundcube.json \
+              --sarif-output /src/reports/semgrep-roundcube.sarif .
+          echo "Résultats ($base) : $(jq '.results | length' reports/semgrep-roundcube.json)"
+
+      - name: Publication des rapports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rapport-semgrep
+          path: reports/semgrep*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Envoi SARIF vers l'onglet Security
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        continue-on-error: true
+        with:
+          sarif_file: reports/semgrep.sarif   # code du projet seulement (pas le code amont)
+          category: semgrep
+
+  # ------------------------------------------------------------------ SCA + mauvaises configurations
+  trivy-fs:
+    name: SCA et configuration (Trivy fs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Récupération du code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Analyse des dépendances et des Dockerfile
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
+            fs --quiet --scanners vuln,misconfig --exit-code 0 \
+              --format json --output reports/trivy-fs.json .
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
+            convert --format sarif --output reports/trivy-fs.sarif reports/trivy-fs.json
+
+      - name: Publication des rapports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rapport-trivy-fs
+          path: reports/trivy-fs.*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Envoi SARIF vers l'onglet Security
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        continue-on-error: true
+        with:
+          sarif_file: reports/trivy-fs.sarif
+          category: trivy-fs
+
+  # ------------------------------------------------------------------ image
+  trivy-image:
+    name: Build et scan de l'image (Trivy image)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Récupération du code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Construction de l'image du webmail (app/)
+        run: |
+          docker build --pull -t "webmail-roundcube:${GITHUB_SHA::7}" app/
+          docker save "webmail-roundcube:${GITHUB_SHA::7}" -o /tmp/image.tar
+          docker image ls "webmail-roundcube:${GITHUB_SHA::7}"
+
+      - name: Analyse de l'image (paquets Debian et dépendances PHP)
+        run: |
+          # L'image est lue depuis une archive : Trivy n'a pas besoin du socket Docker.
+          mkdir -p reports
+          docker run --rm -v /tmp/image.tar:/image.tar:ro -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
+            image --quiet --scanners vuln --exit-code 0 --input /image.tar \
+              --format json --output reports/trivy-image.json
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE" \
+            convert --format sarif --output reports/trivy-image.sarif reports/trivy-image.json
+
+      - name: Publication des rapports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rapport-trivy-image
+          path: reports/trivy-image.*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Envoi SARIF vers l'onglet Security
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        continue-on-error: true
+        with:
+          sarif_file: reports/trivy-image.sarif
+          category: trivy-image
+
+  # ------------------------------------------------------------------ décision
+  security-gate:
+    name: Security gate (politique de blocage)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [gitleaks, semgrep, trivy-fs, trivy-image]
+    if: ${{ always() }}         # décide même si une analyse a échoué (rapport manquant = blocage)
+    steps:
+      - name: Récupération du code (script et politique)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Dépendances du script
+        run: python -m pip install --disable-pip-version-check -r scripts/requirements-gate.txt
+
+      - name: Téléchargement de tous les rapports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rapport-*
+          path: reports            # un sous-dossier par artefact (rapport-gitleaks/…)
+
+      - name: Application de la politique (security/policy.yml)
+        run: |
+          python scripts/security_gate.py \
+            --politique security/policy.yml \
+            --rapports reports \
+            --sortie reports/gate \
+            --resume "$GITHUB_STEP_SUMMARY"
+
+      - name: Publication de la décision
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-gate
+          path: reports/gate/
+          if-no-files-found: warn
+          retention-days: 30

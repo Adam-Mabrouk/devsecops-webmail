@@ -1,0 +1,11 @@
+# Fichiers exclus du scan Semgrep (ce fichier remplace la liste par défaut de Semgrep).
+# Fichiers de test des règles : ils contiennent du code volontairement vulnérable.
+security/semgrep/tests/
+# Environnements et fichiers générés
+.venv/
+venv/
+node_modules/
+vendor/
+reports/
+__pycache__/
+docs/captures/

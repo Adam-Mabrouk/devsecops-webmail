@@ -1,0 +1,32 @@
+# Configuration Gitleaks du projet (détection de secrets dans tout l'historique Git).
+# Utilisée par le job « gitleaks » de .github/workflows/security.yml :
+#   gitleaks git . --config security/gitleaks.toml
+title = "Gitleaks — devsecops-webmail"
+
+# On garde toutes les règles par défaut de Gitleaks (clés AWS, GitHub, Slack, clés privées…).
+[extend]
+useDefault = true
+
+# Règle propre au projet : clé de chiffrement des sessions Roundcube (24 caractères).
+# Elle doit venir de .env (variable ROUNDCUBEMAIL_DES_KEY), jamais du code ni d'un fichier versionné.
+# Les références de variables (${VAR}, ex. docker-compose) sont exclues : ce ne sont pas des valeurs.
+[[rules]]
+id = "roundcube-des-key"
+description = "Clé de chiffrement Roundcube (des_key) codée en dur"
+regex = '''(?i)(?:ROUNDCUBEMAIL_DES_KEY\s*[=:]\s*|\[\s*['"]des_key['"]\s*\]\s*=\s*)['"]?([^'"\s;${}]{24})['"]?'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["des_key"]
+
+  # Valeurs de modèle (.env.example) : ce ne sont pas des secrets.
+  [[rules.allowlists]]
+  description = "Valeurs factices de modèle"
+  stopwords = ["changeme"]
+
+# Exceptions globales, justifiées une à une.
+[[allowlists]]
+description = "Modèle de configuration sans valeur réelle et fichiers de test des règles Semgrep"
+paths = [
+  '''^\.env\.example$''',
+  '''^security/semgrep/tests/''',
+]
