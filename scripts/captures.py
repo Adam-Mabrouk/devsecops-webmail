@@ -17,6 +17,15 @@ que des alertes sont actives : scripts/demo_alertes.py les déclenche au bon mom
   11-mail-alerte.png              E-mail d'alerte dans Roundcube (boîte alertes@)
   12-mail-resolution.png          E-mail de résolution dans Roundcube
 
+Captures DefectDojo (phase 9), sur demande : --seulement defectdojo pendant la démonstration
+(vulnérabilité critique active), --seulement correction après le réimport qui la clôt.
+  31-defectdojo-produit.png       Produit DefectDojo : un engagement par pipeline, un test par outil
+  32-defectdojo-findings.png      Vulnérabilités actives, de la plus grave à la moins grave
+  33-dashboard-securite-defectdojo.png  Tableau de bord Sécurité alimenté par DefectDojo
+  34-mail-vulnerabilite-critique.png    E-mail « Nouvelle vulnérabilité critique »
+  35-dashboard-securite-apres-correction.png
+  36-mail-vulnerabilite-resolue.png
+
 Prérequis : les piles app et observability sont démarrées, fichier .env présent.
 Utilisation (depuis la racine du dépôt) :
   .venv\\Scripts\\python scripts/captures.py              # génère du trafic puis capture (01 à 07)
@@ -57,6 +66,10 @@ CAPTURES_DEFAUT = ("prometheus", "loki", "service-graph", "dashboards")
 CAPTURES_ALERTES = ("alertes-prometheus", "alertmanager", "dashboard-securite-alertes", "mail-alerte")
 # Phase 8 (DAST) : à prendre juste après un scan ZAP local (scripts : voir docs/scenarios-demo.md).
 CAPTURES_DAST = ("zap-rapport", "loki-zap", "dashboards-zap")
+# Phase 9 (DefectDojo) : « defectdojo » pendant la démonstration (vulnérabilité active),
+# « correction » après le réimport qui la clôt (voir docs/scenarios-demo.md).
+CAPTURES_DEFECTDOJO = ("defectdojo", "correction")
+DEFECTDOJO = "http://127.0.0.1:8081"
 # Requêtes de ZAP, reconnues à leur User-Agent (option -config de deploy-dast.yml).
 FILTRE_ZAP = '{service="traefik", log_type="access"} |= "OWASP-ZAP-DAST"'
 
@@ -309,6 +322,66 @@ def capture_tableau_periode(page: Page, uid: str, nom: str, depuis: str) -> None
     page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
 
 
+# ------------------------------------------------------------------ DefectDojo (phase 9)
+def connexion_defectdojo(page: Page, env: dict[str, str]) -> None:
+    page.goto(DEFECTDOJO + "/login")
+    page.fill("#id_username", env.get("DD_ADMIN_USER", "admin"))
+    page.fill("#id_password", env["DD_ADMIN_PASSWORD"])
+    page.locator("button.login-btn").click()
+    page.wait_for_url(re.compile(r"/dashboard|/product|/$"), timeout=30000)
+
+
+def id_produit_defectdojo(page: Page) -> int:
+    """Identifiant du produit « Webmail Roundcube » (appelé « asset » dans l'interface 3.5)."""
+    page.goto(DEFECTDOJO + "/asset")
+    lien = page.locator("a[href*='/asset/'], a[href*='/product/']").filter(has_text="Webmail Roundcube").first
+    lien.wait_for()
+    return int(re.search(r"/(?:asset|product)/(\d+)", lien.get_attribute("href")).group(1))
+
+
+def capture_defectdojo(page: Page, env: dict[str, str]) -> None:
+    """Produit (engagements = pipelines, tests = outils) puis vulnérabilités actives."""
+    connexion_defectdojo(page, env)
+    produit = id_produit_defectdojo(page)
+    page.goto(f"{DEFECTDOJO}/asset/{produit}/engagements")
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(1500)
+    capturer(page, "31-defectdojo-produit.png")
+    # Vulnérabilités actives du produit, triées de la plus grave à la moins grave.
+    page.goto(f"{DEFECTDOJO}/product/{produit}/finding/open?o=numerical_severity")
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(1500)
+    capturer(page, "32-defectdojo-findings.png", pleine_page=False)
+
+
+def capture_tableau_haut(page: Page, uid: str, nom: str, hauteur: int) -> None:
+    """Haut d'un tableau de bord sur « hauteur » pixels (sections Alertes et Vulnérabilités)."""
+    page.set_viewport_size({"width": LARGEUR, "height": hauteur})
+    page.goto(f"{GRAFANA}/d/{uid}?orgId=1&from=now-1h&to=now&kiosk")
+    page.locator(".react-grid-layout, [data-testid='dashboard-grid']").first.wait_for(timeout=30000)
+    page.wait_for_timeout(2000)
+    page.locator("[aria-label='Panel loading bar']").first.wait_for(state="detached", timeout=30000)
+    page.wait_for_timeout(2500)
+    capturer(page, nom, pleine_page=False)
+    page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
+
+
+def capture_mail_securite(navigateur, env: dict[str, str], motif: str, nom: str) -> None:
+    """E-mail d'alerte de sécurité dans la boîte alertes@ (Roundcube)."""
+    contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
+    page = contexte.new_page()
+    page.goto(WEBMAIL + "/")
+    page.fill("#rcmloginuser", f"alertes@{env['MAIL_DOMAIN']}")
+    page.fill("#rcmloginpwd", env["ALERT_MAILBOX_PASSWORD"])
+    page.click("#rcmloginsubmit")
+    page.wait_for_url(re.compile(r"_task=mail"), timeout=15000)
+    page.locator("#messagelist tbody tr").first.wait_for()
+    page.wait_for_load_state("networkidle")
+    ouvrir_mail(page, motif, "Nouvelle vulnérabilité critique")
+    capturer(page, nom)
+    contexte.close()
+
+
 # ------------------------------------------------------------------ alerting
 def capture_alertes_prometheus(page: Page) -> None:
     """Page Alerts de Prometheus, limitée aux règles déclenchées, détails dépliés."""
@@ -373,7 +446,7 @@ def main() -> None:
     parser.add_argument("--attente", type=int, default=30, help="secondes d'attente après le trafic (défaut : 30)")
     parser.add_argument("--visible", action="store_true", help="afficher le navigateur")
     parser.add_argument("--seulement", help="captures à prendre, séparées par des virgules, parmi : "
-                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST) + " (défaut : les 4 premières)")
+                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO) + " (défaut : les 4 premières)")
     parser.add_argument("--rapport-zap-avant", default="reports/zap-avant/zap-report.html",
                         help="rapport HTML ZAP avant corrections (capture 23)")
     parser.add_argument("--rapport-zap", default="reports/zap-local/zap-report.html",
@@ -381,7 +454,7 @@ def main() -> None:
     parser.add_argument("--depuis", default="now-1h", help="début de période des captures DAST (défaut : now-1h)")
     args = parser.parse_args()
     cles = args.seulement.split(",") if args.seulement else list(CAPTURES_DEFAUT)
-    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST)
+    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO)
     if inconnues:
         parser.error(f"capture inconnue : {', '.join(sorted(inconnues))}")
 
@@ -407,7 +480,8 @@ def main() -> None:
             if "zap-rapport" in cles:
                 capture_rapport_zap(page, RACINE / args.rapport_zap_avant, "23-zap-rapport-avant-corrections.png")
                 capture_rapport_zap(page, RACINE / args.rapport_zap, "29-zap-rapport-apres-corrections.png")
-            if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes", "loki-zap", "dashboards-zap"} & set(cles):
+            if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes", "loki-zap", "dashboards-zap",
+                "defectdojo", "correction"} & set(cles):
                 connexion_grafana(page, env)
             if "loki" in cles:
                 visite_fraiche(navigateur, env)
@@ -432,6 +506,13 @@ def main() -> None:
                 capture_tableau_periode(page, "dsw-application", "26-dashboard-application-attaque-zap.png", args.depuis)
             if "mail-alerte" in cles:
                 capture_mails(navigateur, env)
+            if "defectdojo" in cles:
+                capture_defectdojo(page, env)
+                capture_tableau_haut(page, "dsw-securite", "33-dashboard-securite-defectdojo.png", 1750)
+                capture_mail_securite(navigateur, env, "[ALERTE CRITICAL]", "34-mail-vulnerabilite-critique.png")
+            if "correction" in cles:
+                capture_tableau_haut(page, "dsw-securite", "35-dashboard-securite-apres-correction.png", 1750)
+                capture_mail_securite(navigateur, env, "[RÉSOLU]", "36-mail-vulnerabilite-resolue.png")
         except PWTimeout as exc:
             page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
             sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")

@@ -66,7 +66,9 @@ services:
       DD_DEBUG: "False"
     volumes:
       - defectdojo_media:/app/media
-    mem_limit: 1g
+    # ~880 Mio au repos après les imports (2 processus uWSGI) : 1 Gio déclenchait l'alerte
+    # MemoireConteneurElevee (> 85 % de la limite).
+    mem_limit: 1536m
 
   celerybeat:
     <<: *commun

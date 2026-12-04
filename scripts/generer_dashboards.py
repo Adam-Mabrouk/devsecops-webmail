@@ -441,9 +441,10 @@ def securite() -> Tableau:
 
     t.ligne("Alertes")
     t.alertes_actives()
-    t.ligne("Vulnérabilités actives (DefectDojo, branche main)")
+    t.ligne("Vulnérabilités actives (DefectDojo)")
     t.texte("À propos", 24, 3,
-            "Rapports Gitleaks, Semgrep, Trivy et ZAP des dernières exécutions sur **main**, importés dans "
+            "Rapports Gitleaks, Semgrep, Trivy et ZAP de la dernière exécution importée (par défaut, la dernière sur "
+            "**main**), importés dans "
             "[DefectDojo](http://127.0.0.1:8081) par `scripts/sync_defectdojo.py` (un engagement par pipeline, "
             "un test par outil) puis exportés par `security-exporter`. **Actives** = ni doublon, ni corrigée, "
             "ni couverte par une exception de `security/exceptions.yml` (acceptation de risque).")

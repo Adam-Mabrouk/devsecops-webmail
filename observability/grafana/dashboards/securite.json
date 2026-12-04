@@ -237,7 +237,7 @@
     {
       "type": "row",
       "id": 3,
-      "title": "Vulnérabilités actives (DefectDojo, branche main)",
+      "title": "Vulnérabilités actives (DefectDojo)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -265,7 +265,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Rapports Gitleaks, Semgrep, Trivy et ZAP des dernières exécutions sur **main**, importés dans [DefectDojo](http://127.0.0.1:8081) par `scripts/sync_defectdojo.py` (un engagement par pipeline, un test par outil) puis exportés par `security-exporter`. **Actives** = ni doublon, ni corrigée, ni couverte par une exception de `security/exceptions.yml` (acceptation de risque)."
+        "content": "Rapports Gitleaks, Semgrep, Trivy et ZAP de la dernière exécution importée (par défaut, la dernière sur **main**), importés dans [DefectDojo](http://127.0.0.1:8081) par `scripts/sync_defectdojo.py` (un engagement par pipeline, un test par outil) puis exportés par `security-exporter`. **Actives** = ni doublon, ni corrigée, ni couverte par une exception de `security/exceptions.yml` (acceptation de risque)."
       }
     },
     {
