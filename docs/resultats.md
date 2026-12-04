@@ -165,3 +165,41 @@ Problèmes rencontrés et corrigés :
 | 15 alertes « Conteneur arrêté » d'un coup, puis résolues une minute plus tard | Mise en veille de l'hôte : la VM Docker suspendue laisse toutes les valeurs `container_last_seen` en retard sur `time()` | Comparaison avec le conteneur vu le plus récemment, et non avec l'horloge ; test unitaire « mise en veille » |
 | E-mail de résolution reçu des heures après | Minuteries d'Alertmanager figées pendant la veille de la machine | Le script de démo empêche la mise en veille (`SetThreadExecutionState`) |
 | Premier relevé de la force brute à « 1 » au lieu de 15 | Délai d'ingestion des logs (Alloy → Loki) d'environ 30 s | Aucune : l'évaluation suivante (30 s plus tard) voit les 15 échecs |
+
+## Phase 6 — Pipeline de sécurité
+
+Exécution #1 de `security.yml` (push sur `phase-6-pipeline-securite`, commit `4890eaf`) : **5 jobs verts en 3 min 16 s** ; rejouée sur la pull request #1.
+
+| Vérification | Résultat |
+|---|---|
+| actionlint sur le workflow | Aucune erreur |
+| Tests des règles Semgrep (`semgrep --test`) | 4/4 règles validées (cas détectés et cas sûrs ignorés) |
+| Règle Gitleaks `roundcube-des-key` | Détecte une clé en `.env` et en PHP ; ignore `changeme` et `${VAR}` ; 0 fuite sur les 8 commits du dépôt |
+| Semgrep, code du projet | 41 fichiers, 0 résultat |
+| Semgrep, code de Roundcube 1.7.7 | 2 249 fichiers, 45 résultats (7 High, 38 Medium), informatifs |
+| Trivy fs | 1 High : `DS-0002` (image exécutée en root) |
+| Trivy image d'origine | 3 010 CVE (4 Critical, 285 High), dont 39 corrigeables |
+| Trivy image durcie | 770 CVE (1 Critical, 92 High), aucune corrigeable ; dépendances PHP : 0 |
+| Image durcie dans la pile | Conteneurs `healthy`, connexion Roundcube réussie, modules PHP identiques |
+| Gate, rapports réels | Autorisée : 0 Critical, 1 High (≤ 3), 0 Medium |
+| Gate, image d'origine (test local) | **Bloquée** : 7 High (> 3), 18 Medium en avertissement |
+| Gate, rapport Trivy fs supprimé (test local) | **Bloquée** : rapport manquant |
+| Envoi SARIF vers l'onglet Security | Refusé (dépôt privé sans GitHub Advanced Security), étape non bloquante |
+
+Analyse détaillée des vulnérabilités et captures 13 à 15 : voir [rapport.md](rapport.md#phase-6--pipeline-de-sécurité).
+
+### Captures
+
+Reconstitutions locales à partir de l'API GitHub (`scripts/captures_github.py`), le dépôt privé n'étant pas accessible au navigateur automatisé.
+
+**Jobs de l'exécution** (et refus de l'envoi SARIF dans les annotations)
+
+![Jobs GitHub Actions](captures/13-github-actions-jobs.png)
+
+**Job Summary de la security gate**
+
+![Job Summary](captures/14-github-job-summary.png)
+
+**Artefacts**
+
+![Artefacts](captures/15-github-artefacts.png)

@@ -267,3 +267,70 @@ python scripts/demo_alertes.py arret|bruteforce|cpu
 Pour chaque alerte, le script vérifie l'état `firing` dans Prometheus, puis lit en IMAP la boîte `alertes@` jusqu'à recevoir l'e-mail d'alerte et l'e-mail de résolution. `--vider-boite` repart d'une boîte vide.
 
 Sous Windows, le script empêche la mise en veille pendant son exécution (`SetThreadExecutionState`). Une veille suspend la VM de Docker Desktop : les minuteries d'Alertmanager restent figées, et un e-mail de résolution peut partir des heures plus tard.
+
+## Phase 6 — Pipeline de sécurité
+
+### `.github/workflows/security.yml`
+
+Déclencheurs : `push` sur toute branche (dont `main`), `pull_request` vers `main`, `workflow_dispatch`. Permissions minimales : `contents: read` par défaut ; `security-events: write` seulement pour les jobs qui envoient un SARIF.
+
+| Job | Outil (épinglé) | Commande | Rapports (artefact) |
+|---|---|---|---|
+| `gitleaks` | Gitleaks 8.30.1, binaire vérifié par SHA-256 | `gitleaks git . --config security/gitleaks.toml --redact`, historique complet (`fetch-depth: 0`) | `rapport-gitleaks` : `gitleaks.json`, `gitleaks.sarif` |
+| `semgrep` | `semgrep/semgrep:1.188.0@sha256:…` | 1. `semgrep --test` des règles du projet ; 2. scan du dépôt avec `p/php`, `p/owasp-top-ten`, `p/secrets` et `security/semgrep/regles` ; 3. scan informatif du code de Roundcube extrait de l'image de base (ligne `FROM` de `app/Dockerfile`, sans `vendor/`) | `rapport-semgrep` : `semgrep.{json,sarif}`, `semgrep-roundcube.{json,sarif}` |
+| `trivy-fs` | `aquasec/trivy:0.77.0@sha256:…` | `trivy fs --scanners vuln,misconfig .` puis `trivy convert --format sarif` | `rapport-trivy-fs` |
+| `trivy-image` | même image | `docker build app/`, `docker save`, `trivy image --input image.tar` (sans socket Docker) | `rapport-trivy-image` |
+| `security-gate` | Python 3.12 + PyYAML 6.0.3 | `needs` les 4 jobs, `if: always()` ; télécharge `rapport-*` et lance `scripts/security_gate.py` | `security-gate` : `resume.md`, `resultat.json`, `security_metrics.prom` |
+
+- Les analyses utilisent `--exit-code 0` : elles n'échouent que si l'outil plante. Seule la gate décide.
+- Envoi SARIF (`github/codeql-action/upload-sarif`, une catégorie par outil) en `continue-on-error: true` : refusé sur ce dépôt privé sans GitHub Advanced Security.
+- Trivy ne sait pas analyser les fichiers `docker-compose` (mauvaises configurations) : seuls les Dockerfile sont couverts. Les fichiers compose sont revus manuellement (ports sur `127.0.0.1`, pas de socket Docker en écriture).
+- `concurrency` annule une exécution devenue obsolète sur la même branche.
+
+### Politique (`security/policy.yml`) et gate (`scripts/security_gate.py`)
+
+| Sévérité | Action | Seuil |
+|---|---|---|
+| critical | bloquer | > 0 |
+| high | bloquer | > 3 |
+| medium | avertir (annotation `::warning`) | — |
+| low, unknown | compter | — |
+
+- Les seuils portent sur la **somme des outils bloquants** (`gitleaks`, `semgrep`, `trivy-fs`, `trivy-image`). `semgrep-roundcube` (code tiers) est informatif.
+- `trivy-image` : `bloquer_sans_correctif: false`. Les CVE sans version corrigée sont affichées sur une ligne à part, non bloquante.
+- Échelle commune : Trivy → sévérité du rapport ; Semgrep → `security-severity` (≥ 9 critical, ≥ 7 high, ≥ 4 medium, sinon low), à défaut `ERROR`/`WARNING`/`INFO` → high/medium/low ; Gitleaks → `critical`.
+- Rapport manquant pour un outil bloquant → blocage.
+- Code de sortie : 1 si bloqué. Le job échoue alors, et la PR aussi (protection de branche en phase 7).
+
+```powershell
+# Rejouer la décision en local sur les rapports d'une exécution
+gh run download <id> -D reports/run
+pip install -r scripts/requirements-gate.txt
+python scripts/security_gate.py --rapports reports/run --sortie reports/gate
+```
+
+### Règles Semgrep (`security/semgrep/`)
+
+- `regles/roundcube-php.yml` : `roundcube-sqli-entree-utilisateur`, `roundcube-xss-sortie-non-echappee`, `roundcube-deserialisation-entree-utilisateur` (mode *taint* : sources `rcube_utils::get_input_*` et superglobales, assainisseurs `rcube::Q`, `$db->quote`, `intval`…) et `roundcube-des-key-codee-en-dur`.
+- `tests/roundcube-php.php` : cas `ruleid` (doivent être détectés) et `ok` (ne doivent pas l'être). Exclu du scan par `.semgrepignore`, et des secrets par `gitleaks.toml`.
+
+```powershell
+docker run --rm -v "${PWD}:/src" -w /src semgrep/semgrep:1.188.0 semgrep scan --test --metrics off --config security/semgrep/regles security/semgrep/tests
+```
+
+### Gitleaks (`security/gitleaks.toml`)
+
+Règles par défaut + `roundcube-des-key` : 24 caractères après `ROUNDCUBEMAIL_DES_KEY=` ou `['des_key'] =`, entropie ≥ 3, à l'exclusion des références `${…}` et du mot `changeme`. Exceptions globales : `.env.example`, `security/semgrep/tests/`.
+
+### Image durcie (`app/Dockerfile`)
+
+`apt-get upgrade` puis `apt-get purge --auto-remove` de `autoconf dpkg-dev file g++ gcc make pkg-config re2c libc6-dev linux-libc-dev libglib2.0-dev`. La liste `php -m` est comparée avant et après : le build échoue si un module PHP disparaît. Validation : pile reconstruite, conteneurs `healthy`, connexion Roundcube réussie.
+
+### Captures GitHub (`scripts/captures_github.py`)
+
+Le dépôt étant privé, Playwright ne peut pas ouvrir les pages d'Actions. Le script lit l'exécution par l'API (`gh api` : run, jobs, annotations, artefacts), rend le `resume.md` de la gate avec l'API Markdown de GitHub, et capture trois vues (13 à 15), marquées « reconstitution locale » en pied de page.
+
+```powershell
+.venv\Scripts\python scripts/captures_github.py            # dernière exécution de security.yml
+.venv\Scripts\python scripts/captures_github.py --run <id>
+```

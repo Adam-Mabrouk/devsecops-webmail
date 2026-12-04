@@ -144,3 +144,13 @@ flowchart LR
 - **Notification « dans la plateforme »** : les e-mails passent par le serveur mail de l'application elle-même (GreenMail) et se lisent dans Roundcube. La démonstration n'a besoin d'aucun service externe. Un webhook Discord ou Slack peut s'ajouter comme second récepteur.
 - **Limite connue** : si Roundcube ou GreenMail tombe, la boîte d'alertes devient illisible tant que la panne dure. Les e-mails restent toutefois en file chez Alertmanager, et l'alerte reste visible dans Prometheus, Alertmanager et Grafana. En production, on ajouterait un canal hors plateforme (webhook, SMS).
 - **Limites mémoire** : chaque conteneur a désormais un `mem_limit`. Cela protège l'hôte, et c'est la référence de l'alerte « mémoire > 85 % ».
+
+### Pipeline de sécurité (phase 6)
+
+- **Analyses parallèles, décision unique** : les outils ne décident pas eux-mêmes (`--exit-code 0`). La gate applique une seule politique, versionnée dans `security/policy.yml`, à des sévérités ramenées à une échelle commune. Changer un seuil est un commit relu, pas une option cachée dans un job.
+- **Fail-closed** : un rapport absent bloque. Sinon, un outil en panne laisserait passer n'importe quoi.
+- **Bloquer ce qui est corrigeable** : une CVE sans correctif publié n'est pas actionnable par l'équipe. Elle reste visible (ligne à part, artefacts, DefectDojo en phase 9) et redevient bloquante dès qu'un correctif sort. Bloquer dessus rendrait la pipeline rouge en permanence, et l'équipe finirait par l'ignorer.
+- **Code tiers informatif** : le SAST sur le code de Roundcube est surtout du bruit (voir l'analyse du rapport). Les failles connues de Roundcube relèvent du SCA (Trivy) et de la veille de version.
+- **Sécurité de la CI elle-même** : actions épinglées par SHA, images des outils par empreinte, binaire vérifié par SHA-256, permissions minimales par job. Trivy est utilisé par son image officielle plutôt que par `trivy-action`, dont les tags ont été détournés en mars 2026.
+- **Gitleaks et Semgrep sans actions tierces** : `gitleaks-action` exige une licence pour les organisations, et `semgrep-action` est abandonnée. Les binaires et images officiels suffisent.
+- **Le scan améliore l'application** : le premier scan d'image a conduit à durcir `app/Dockerfile` (3 010 → 770 CVE, 0 corrigeable). C'est la boucle DevSecOps attendue : détecter, corriger, vérifier.
