@@ -64,7 +64,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | `traefik/` | Reverse proxy devant Roundcube : métriques HTTP, traces, logs d'accès JSON |
 | `.github/workflows/` | Pipelines CI/CD (`security.yml`, `deploy-dast.yml`) |
 | `security/` | Règles Semgrep, configuration Gitleaks, ZAP et seuils de la politique de blocage |
-| `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), `captures_github.py` (captures des exécutions GitHub Actions), `demo_alertes.py` (démonstration des alertes), `security_gate.py` (politique de blocage), puis `upload_defectdojo.py` |
+| `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), `captures_github.py` (captures des pages GitHub Actions et des pull requests), `demo_alertes.py` (démonstration des alertes), `security_gate.py` (politique de blocage), puis `upload_defectdojo.py` |
 | `observability/` | Prometheus, Alertmanager, blackbox, Loki, Alloy, Tempo, OTel Collector, Grafana |
 | `load-tests/k6/` | Scénarios de test de charge |
 | `docs/` | Architecture, configurations, scénario de démonstration, résultats |
@@ -79,7 +79,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | 4 | Tableaux de bord (Infrastructure, Application, Sécurité) | ✅ |
 | 5 | Alertes (8 règles, e-mails d'alerte et de résolution) | ✅ |
 | 6 | Pipeline de sécurité (Gitleaks, Semgrep, Trivy, security gate) | ✅ |
-| 7 | Politique de blocage | ⏳ |
+| 7 | Politique de blocage (protection de `main`, risques acceptés, image non-root) | ✅ |
 | 8 | DAST (ZAP) | ⏳ |
 | 9 | DefectDojo | ⏳ |
 | 10 | Tests de charge (k6) | ⏳ |
@@ -88,7 +88,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 
 ## Pipeline de sécurité
 
-`.github/workflows/security.yml` s'exécute à chaque push et à chaque pull request vers `main` : Gitleaks, Semgrep, Trivy fs et Trivy image en parallèle, puis `security-gate` applique `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement) et écrit un tableau récapitulatif dans le Job Summary.
+`.github/workflows/security.yml` s'exécute à chaque push, à chaque pull request vers `main` et chaque lundi : Gitleaks, Semgrep, Trivy fs et Trivy image en parallèle, puis `security-gate` applique `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement) et écrit un tableau récapitulatif dans le Job Summary. Les risques acceptés sont dans `security/exceptions.yml` (justification, responsable, expiration). `main` est protégée : pull request obligatoire et check « Security gate » vert exigé, administrateurs compris.
 
 ```powershell
 gh run list --workflow security.yml          # dernières exécutions

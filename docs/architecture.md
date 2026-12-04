@@ -154,3 +154,12 @@ flowchart LR
 - **Sécurité de la CI elle-même** : actions épinglées par SHA, images des outils par empreinte, binaire vérifié par SHA-256, permissions minimales par job. Trivy est utilisé par son image officielle plutôt que par `trivy-action`, dont les tags ont été détournés en mars 2026.
 - **Gitleaks et Semgrep sans actions tierces** : `gitleaks-action` exige une licence pour les organisations, et `semgrep-action` est abandonnée. Les binaires et images officiels suffisent.
 - **Le scan améliore l'application** : le premier scan d'image a conduit à durcir `app/Dockerfile` (3 010 → 770 CVE, 0 corrigeable). C'est la boucle DevSecOps attendue : détecter, corriger, vérifier.
+
+### Politique de blocage (phase 7)
+
+- **La protection de branche rend la gate contraignante** : sans elle, un job rouge n'est qu'une information. Avec le check obligatoire, `enforce_admins` et l'interdiction du push direct, aucune modification n'atteint `main` sans avoir été analysée, propriétaire compris.
+- **Accepter un risque est une décision, pas un réglage** : chaque exception est nominative, justifiée, datée et expire. Elle vit dans Git, donc passe elle-même par une PR et par la gate. À l'échéance, le blocage revient de lui-même. La durée maximale dépend de la sévérité, pour qu'une Critical ne puisse pas être oubliée un an.
+- **Pas d'exception pour un secret** : la seule correction d'un secret exposé est sa révocation. L'accepter n'a pas de sens.
+- **Corriger plutôt qu'accepter** : l'image root était corrigeable (port 8080, `USER 33:33`). Elle a été corrigée plutôt que couverte par une exception.
+- **Défense en profondeur pour les risques acceptés** : sans root, sans capacités et avec `no-new-privileges`, l'exploitation d'une CVE acceptée (ImageMagick, libxml2) reste confinée à `www-data` dans un conteneur limité en mémoire.
+- **Exécution planifiée** : les vulnérabilités apparaissent aussi sans changement de code (nouvelles CVE, exceptions échues). Une analyse hebdomadaire de `main` les rattrape.

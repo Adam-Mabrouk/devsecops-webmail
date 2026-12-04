@@ -92,7 +92,7 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 - Aucun vrai secret dans le dépôt : utiliser `.env` (ignoré par Git) + `.env.example`. Seule exception : le secret factice du scénario de démo, clairement marqué.
 - Le code vulnérable de démo doit rester isolé et marqué `# DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION`.
 - Mettre à jour `docs/` au fil de l'eau.
-- **Captures d'écran à chaque phase** : chaque phase se termine par des captures prouvant le résultat, enregistrées dans `docs/captures/` avec une numérotation continue (`NN-sujet.png`, sans réutiliser un numéro). Interfaces locales : `scripts/captures.py` (Playwright), à compléter plutôt qu'à faire à la main. GitHub (dépôt privé, pas de session dans Playwright) : rendu local fidèle des données de l'API (`gh api`), signalé comme tel dans la légende. Chaque capture est intégrée dans `docs/rapport.md` (et `docs/resultats.md`) avec une légende disant ce qu'elle prouve.
+- **Captures d'écran à chaque phase** : chaque phase se termine par des captures prouvant le résultat, enregistrées dans `docs/captures/` avec une numérotation continue (`NN-sujet.png`, sans réutiliser un numéro). Interfaces locales : `scripts/captures.py` (Playwright), à compléter plutôt qu'à faire à la main. GitHub (dépôt public, Playwright sans session) : vraies captures des pages publiques par `scripts/captures_github.py` ; les pages réservées aux utilisateurs connectés (Job Summary, onglet Security, paramètres, bloc de fusion) sont soit reconstituées à partir des données réelles et signalées comme telles, soit listées pour que l'utilisateur les prenne lui-même. Chaque capture est intégrée dans `docs/rapport.md` (et `docs/resultats.md`) avec une légende disant ce qu'elle prouve.
 - **Rapport** : `docs/rapport.md` est le rapport de projet consolidé (objectif, réalisation, résultats, captures, difficultés, par phase). Il est mis à jour à la fin de chaque phase, dans le même commit.
 - Ordre de démarrage : `docker-compose.app.yml` d'abord (il crée le réseau `webmail-net`, sous-réseau 172.30.0.0/24, Traefik en 172.30.0.10), puis `docker-compose.observability.yml`.
 - Publier les interfaces d'administration sur `127.0.0.1` uniquement ; seul le webmail (8080) est exposé.
@@ -100,7 +100,7 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 - Métriques de sécurité attendues par le dashboard Sécurité (phases 6 à 9) : `security_findings{severity,tool}`, `security_pipeline_status{workflow}`, `security_pipeline_last_run_timestamp_seconds{workflow}`.
 
 ## GitHub
-- Dépôt privé `Adam-Mabrouk/devsecops-webmail`, branche principale `main`.
+- Dépôt **public** `Adam-Mabrouk/devsecops-webmail` (depuis la phase 7), branche principale `main` **protégée** : toute modification passe par une pull request dont le check « Security gate (politique de blocage) » doit être vert (administrateurs compris). Travailler sur une branche, ouvrir une PR, fusionner quand le check est vert.
 - Utiliser **GitHub CLI (`gh`)** pour tout ce qui touche à GitHub :
   - pousser et créer les branches distantes (`git push` via l'authentification de `gh`) ;
   - suivre les pipelines : `gh run list`, `gh run watch` ;
