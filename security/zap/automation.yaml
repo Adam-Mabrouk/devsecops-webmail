@@ -22,7 +22,8 @@
 #   1. baseline (passif, SANS session)  : exploration + analyse passive → zap-baseline.*
 #   2. scan authentifié (AVEC session)  : exploration des pages connectées, puis scan
 #                                         actif limité dans le temps
-#   3. rapports finaux                  : zap-report.html / .json / .sarif.json (security gate)
+#   3. rapports finaux                  : zap-report.html / .json (security gate) / .sarif.json
+#                                         (onglet Security) / .xml (DefectDojo)
 env:
   contexts:
     - name: webmail-public
@@ -153,6 +154,14 @@ jobs:
       template: traditional-json
       reportDir: /zap/wrk/rapports
       reportFile: zap-report.json
+
+  # XML : seul format lu par l'analyseur « ZAP Scan » de DefectDojo (phase 9).
+  - type: report
+    name: rapport-xml
+    parameters:
+      template: traditional-xml
+      reportDir: /zap/wrk/rapports
+      reportFile: zap-report.xml
 
   - type: report
     name: rapport-sarif

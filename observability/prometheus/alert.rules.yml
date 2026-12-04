@@ -39,10 +39,12 @@ groups:
         # cAdvisor a vu un conteneur quelconque, et non à l'horloge : si cAdvisor prend du retard
         # (VM Docker suspendue par la mise en veille de l'hôte, redémarrage de cAdvisor), tous les
         # conteneurs ont le même retard et aucune fausse alerte n'est émise.
+        # Exclus : conteneurs marqués webmail.tache-ponctuelle=true (ex. initializer de DefectDojo,
+        # qui crée la base puis s'arrête normalement ; phase 9).
         expr: >-
           scalar(max(container_last_seen{container_label_com_docker_compose_service!=""}))
             - max by (container_label_com_docker_compose_project, container_label_com_docker_compose_service)
-                (max_over_time(container_last_seen{container_label_com_docker_compose_service!=""}[1h]))
+                (max_over_time(container_last_seen{container_label_com_docker_compose_service!="", container_label_webmail_tache_ponctuelle!="true"}[1h]))
           > 60
           and on() (up{job="cadvisor"} == 1)
         for: 0m
@@ -152,7 +154,10 @@ groups:
           dashboard: http://127.0.0.1:3000/d/dsw-securite
 
       - alert: VulnerabiliteCritique
-        # Alimentée à partir de la phase 6 (rapports de la chaîne CI/CD, via DefectDojo en phase 9).
+        # « Nouvelle vulnérabilité critique » (phase 9) : vulnérabilités ACTIVES dans DefectDojo
+        # (rapports de main importés par scripts/sync_defectdojo.py), lues par security-exporter.
+        # Une vulnérabilité couverte par une exception (acceptation de risque) n'est pas active.
+        # L'alerte part dès l'import (e-mail critique) et se résout quand le réimport la clôt.
         expr: sum by (tool) (security_findings{severity="critical"}) > 0
         for: 0m
         labels:
@@ -160,7 +165,47 @@ groups:
           domaine: securite
           service: chaine-ci-cd
         annotations:
-          titre: Vulnérabilité critique détectée
-          resume: "{{ $value | printf \"%.0f\" }} vulnérabilité(s) critique(s) détectée(s) par {{ $labels.tool }}."
-          description: La politique de blocage refuse le déploiement tant qu'elle n'est pas corrigée. Voir le détail dans DefectDojo.
+          titre: Nouvelle vulnérabilité critique
+          resume: "{{ $value | printf \"%.0f\" }} vulnérabilité(s) critique(s) active(s) détectée(s) par {{ $labels.tool }}."
+          description: >-
+            La politique de blocage refuse le déploiement tant qu'elle n'est pas corrigée (ou couverte
+            par une exception justifiée). Détail dans DefectDojo : http://127.0.0.1:8081/finding/open?severity=Critical
+          dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+      - alert: ExceptionSecuriteExpireBientot
+        # security/exceptions.yml : une exception expire dans moins de 7 jours (ou a expiré sans
+        # être retirée du fichier). À l'échéance, la security gate bloque de nouveau la pipeline :
+        # corriger, ou renouveler l'exception avec une nouvelle justification.
+        expr: (security_exception_expiry_timestamp_seconds - time()) < 7 * 86400
+        for: 0m
+        labels:
+          severity: warning
+          domaine: securite
+          service: chaine-ci-cd
+        annotations:
+          titre: Exception de sécurité bientôt expirée
+          resume: >-
+            L'exception « {{ $labels.reference }} » ({{ $labels.outils }}) expire
+            {{ if gt $value 0.0 }}dans {{ $value | humanizeDuration }}{{ else }}: elle a déjà expiré{{ end }}.
+          description: >-
+            À l'échéance, les vulnérabilités qu'elle couvre bloquent de nouveau la pipeline (security gate)
+            et redeviennent actives dans DefectDojo. Corriger, ou prolonger l'exception dans
+            security/exceptions.yml avec une justification à jour.
+          dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+      - alert: SourceSecuriteInjoignable
+        # Sans cette alerte, une panne de DefectDojo ou de l'API GitHub figerait le tableau de
+        # bord Sécurité sur ses dernières valeurs sans que personne ne le voie.
+        expr: security_exporter_source_up == 0 or up{job="security-exporter"} == 0
+        for: 15m
+        labels:
+          severity: warning
+          domaine: securite
+          service: chaine-ci-cd
+        annotations:
+          titre: Métriques de sécurité non mises à jour
+          resume: "La source « {{ with $labels.source }}{{ . }}{{ else }}security-exporter{{ end }} » ne répond plus depuis 15 minutes."
+          description: >-
+            Les compteurs de vulnérabilités et l'état des pipelines du tableau de bord Sécurité ne sont plus
+            à jour. Vérifier docker compose -f docker-compose.security.yml ps et les journaux de security-exporter.
           dashboard: http://127.0.0.1:3000/d/dsw-securite

@@ -113,10 +113,10 @@ tests:
         alertname: ConteneurArrete
         exp_alerts: []
 
-  # Vulnérabilité critique (phase 6) : aucune alerte tant que le compteur est à 0.
+  # Nouvelle vulnérabilité critique (phases 6 et 9) : aucune alerte tant que le compteur est à 0.
   - interval: 1m
     input_series:
-      - series: 'security_findings{severity="critical", tool="trivy"}'
+      - series: 'security_findings{severity="critical", tool="trivy-image"}'
         values: "0 0 2 2"
     alert_rule_test:
       - eval_time: 1m
@@ -125,9 +125,68 @@ tests:
       - eval_time: 3m
         alertname: VulnerabiliteCritique
         exp_alerts:
-          - exp_labels: {severity: critical, domaine: securite, service: chaine-ci-cd, tool: trivy}
+          - exp_labels: {severity: critical, domaine: securite, service: chaine-ci-cd, tool: trivy-image}
             exp_annotations:
-              titre: Vulnérabilité critique détectée
-              resume: "2 vulnérabilité(s) critique(s) détectée(s) par trivy."
-              description: La politique de blocage refuse le déploiement tant qu'elle n'est pas corrigée. Voir le détail dans DefectDojo.
+              titre: Nouvelle vulnérabilité critique
+              resume: "2 vulnérabilité(s) critique(s) active(s) détectée(s) par trivy-image."
+              description: >-
+                La politique de blocage refuse le déploiement tant qu'elle n'est pas corrigée (ou couverte
+                par une exception justifiée). Détail dans DefectDojo : http://127.0.0.1:8081/finding/open?severity=Critical
+              dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+  # Exception qui expire au jour 10 (horloge des tests : t = 0 au départ).
+  # Jour 2 : 8 jours restants, rien. Jour 4 : 6 jours -> alerte. Jour 12 : expirée -> alerte.
+  - interval: 1h
+    input_series:
+      - series: 'security_exception_expiry_timestamp_seconds{reference="libxml2", outils="trivy-image"}'
+        values: "864000x300"
+    alert_rule_test:
+      - eval_time: 2d
+        alertname: ExceptionSecuriteExpireBientot
+        exp_alerts: []
+      - eval_time: 4d
+        alertname: ExceptionSecuriteExpireBientot
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: securite, service: chaine-ci-cd, reference: libxml2, outils: trivy-image}
+            exp_annotations:
+              titre: Exception de sécurité bientôt expirée
+              resume: "L'exception « libxml2 » (trivy-image) expire dans 6d 0h 0m 0s."
+              description: >-
+                À l'échéance, les vulnérabilités qu'elle couvre bloquent de nouveau la pipeline (security gate)
+                et redeviennent actives dans DefectDojo. Corriger, ou prolonger l'exception dans
+                security/exceptions.yml avec une justification à jour.
+              dashboard: http://127.0.0.1:3000/d/dsw-securite
+      - eval_time: 12d
+        alertname: ExceptionSecuriteExpireBientot
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: securite, service: chaine-ci-cd, reference: libxml2, outils: trivy-image}
+            exp_annotations:
+              titre: Exception de sécurité bientôt expirée
+              resume: "L'exception « libxml2 » (trivy-image) expire : elle a déjà expiré."
+              description: >-
+                À l'échéance, les vulnérabilités qu'elle couvre bloquent de nouveau la pipeline (security gate)
+                et redeviennent actives dans DefectDojo. Corriger, ou prolonger l'exception dans
+                security/exceptions.yml avec une justification à jour.
+              dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+  # Source de l'exporter en échec : alerte seulement après 15 minutes.
+  - interval: 5m
+    input_series:
+      - series: 'security_exporter_source_up{source="defectdojo", job="security-exporter", instance="security-exporter:9120"}'
+        values: "1 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SourceSecuriteInjoignable
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: SourceSecuriteInjoignable
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: securite, service: chaine-ci-cd, source: defectdojo,
+                         job: security-exporter, instance: "security-exporter:9120"}
+            exp_annotations:
+              titre: Métriques de sécurité non mises à jour
+              resume: "La source « defectdojo » ne répond plus depuis 15 minutes."
+              description: >-
+                Les compteurs de vulnérabilités et l'état des pipelines du tableau de bord Sécurité ne sont plus
+                à jour. Vérifier docker compose -f docker-compose.security.yml ps et les journaux de security-exporter.
               dashboard: http://127.0.0.1:3000/d/dsw-securite

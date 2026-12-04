@@ -466,3 +466,43 @@ Adapte le SARIF de ZAP à Code Scanning, qui n'accepte que des emplacements de f
 .venv\Scripts\python scripts/captures.py --sans-trafic --seulement zap-rapport,loki-zap,dashboards-zap --depuis now-45m
 .venv\Scripts\python scripts/captures_github.py --dast <id d'exécution de deploy-dast.yml>
 ```
+
+## Phase 9 — DefectDojo et métriques de sécurité
+
+### `docker-compose.security.yml`
+
+DefectDojo 3.5.400 (nginx, uWSGI, Celery beat et worker, `initializer`, PostgreSQL 18.6, Valkey 9.1.2) et `security-exporter`. Images épinglées par empreinte, secrets dans `.env` (`DD_ADMIN_USER`, `DD_ADMIN_PASSWORD`, `DD_DATABASE_PASSWORD`, `DD_SECRET_KEY`, `DD_CREDENTIAL_AES_256_KEY`, `DD_EXPORTER_TOKEN`), interface sur `127.0.0.1:8081`, réseau interne `defectdojo-net`. L'`initializer` porte le label `webmail.tache-ponctuelle=true` (ignoré par l'alerte ConteneurArrete).
+
+```powershell
+docker compose -f docker-compose.security.yml up -d --wait
+python scripts/sync_defectdojo.py --init-lecteur      # une fois : compte et jeton de l'exporter
+docker compose -f docker-compose.security.yml up -d security-exporter   # relit DD_EXPORTER_TOKEN
+python scripts/sync_defectdojo.py                     # import des dernières exécutions de main
+```
+
+### `scripts/sync_defectdojo.py`
+
+| Option | Effet |
+|---|---|
+| (aucune) | dernières exécutions terminées de `security.yml` et `deploy-dast.yml` sur `main` |
+| `--run-securite <id>`, `--run-dast <id>` | une exécution précise (ex. celle d'une branche de démonstration) |
+| `--sans-telechargement` | réimporte `reports/defectdojo/` sans retélécharger |
+| `--init-lecteur` | crée ou réinitialise le compte `exporter-metriques` et écrit son jeton dans `.env` |
+
+Authentification : `DEFECTDOJO_API_KEY` si renseigné, sinon le compte administrateur du `.env`.
+
+### `observability/security-exporter/`
+
+`exporter.py` (port 9120), `Dockerfile` (Python 3.13.18-slim, utilisateur 65534, contrôle de santé), `requirements.txt` (PyYAML par empreinte). Variables : `DD_URL`, `DD_TOKEN`, `DD_PRODUIT`, `GITHUB_DEPOT`, `GITHUB_BRANCHE`, `WORKFLOWS`, `EXCEPTIONS`, `INTERVALLE_DD` (60 s), `INTERVALLE_GH` (300 s). Prometheus le collecte toutes les 60 s (job `security-exporter`).
+
+### Alertes (`observability/prometheus/alert.rules.yml`)
+
+`VulnerabiliteCritique` (titre « Nouvelle vulnérabilité critique »), `ExceptionSecuriteExpireBientot` (< 7 jours), `SourceSecuriteInjoignable` (15 min) ; tests dans `tests/alert.rules.test.yml`.
+
+### Tableau de bord Sécurité
+
+Sections « Vulnérabilités actives (DefectDojo) », « Exceptions de sécurité » et « Pipelines GitHub Actions » générées par `scripts/generer_dashboards.py`.
+
+### Captures (`scripts/captures.py`)
+
+`--seulement defectdojo` (31 à 34, pendant que la vulnérabilité de démonstration est active), `--seulement correction` (35, 36).

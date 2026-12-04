@@ -37,6 +37,11 @@ Copy-Item .env.example .env   # puis adapter les valeurs
 docker compose -f docker-compose.app.yml up -d --build --wait
 # 2. Observabilité
 docker compose -f docker-compose.observability.yml up -d --wait
+# 3. Gestion des vulnérabilités : DefectDojo + exporter de métriques de sécurité (≈ 1,5 Gio de RAM)
+docker compose -f docker-compose.security.yml up -d --wait
+python scripts/sync_defectdojo.py --init-lecteur   # une fois : compte de l'exporter (jeton écrit dans .env)
+docker compose -f docker-compose.security.yml up -d security-exporter
+python scripts/sync_defectdojo.py                  # importe les rapports des dernières exécutions sur main
 ```
 
 | Interface | URL | Identifiants |
@@ -48,11 +53,12 @@ docker compose -f docker-compose.observability.yml up -d --wait
 | Boîte des alertes (dans Roundcube) | http://localhost:8080 | `alertes@<MAIL_DOMAIN>` / `<ALERT_MAILBOX_PASSWORD>` (`.env`) |
 | Tableau de bord Traefik | http://127.0.0.1:8090/dashboard/ | — |
 | Interface Alloy | http://127.0.0.1:12345 | — |
+| DefectDojo | http://127.0.0.1:8081 | `<DD_ADMIN_USER>` / `<DD_ADMIN_PASSWORD>` (`.env`) |
 | SMTP / IMAP de test | `127.0.0.1:3025` / `127.0.0.1:3143` | utilisateur de test |
 
 Les interfaces d'administration ne sont publiées que sur `127.0.0.1`.
 
-Arrêt : `docker compose -f docker-compose.observability.yml down`, puis `docker compose -f docker-compose.app.yml down` (ajouter `-v` pour effacer les données).
+Arrêt : `docker compose -f docker-compose.security.yml down`, `docker compose -f docker-compose.observability.yml down`, puis `docker compose -f docker-compose.app.yml down` (ajouter `-v` pour effacer les données).
 
 Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir ci-dessous).
 
@@ -81,7 +87,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | 6 | Pipeline de sécurité (Gitleaks, Semgrep, Trivy, security gate) | ✅ |
 | 7 | Politique de blocage (protection de `main`, risques acceptés, image non-root) | ✅ |
 | 8 | DAST (ZAP baseline + scan authentifié, CSP, cookies SameSite) | ✅ |
-| 9 | DefectDojo | ⏳ |
+| 9 | DefectDojo (import des rapports, exporter Prometheus, dashboard Sécurité, alertes vulnérabilité critique et exception qui expire) | ✅ |
 | 10 | Tests de charge (k6) | ⏳ |
 | 11 | Scénario de démonstration | ⏳ |
 | 12 | Documentation finale | ⏳ |

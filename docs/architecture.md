@@ -2,27 +2,61 @@
 
 > Document complété au fil des phases.
 
-## Vue d'ensemble (prévisionnelle)
+## Vue d'ensemble
+
+Une seule plateforme : la chaîne CI/CD (en haut) et l'application observée (en bas) se rejoignent dans Prometheus, Grafana et Alertmanager. Le lien entre les deux est DefectDojo et son exporter (phase 9).
 
 ```mermaid
-flowchart LR
-    dev[Développeur] -->|push / PR| gh[GitHub]
-    gh --> ci[GitHub Actions]
-    ci --> sast[Semgrep / Gitleaks / Trivy]
-    ci --> dast[OWASP ZAP]
-    sast --> gate{security_gate.py}
-    dast --> gate
-    sast --> dd[DefectDojo]
-    dast --> dd
-    gate -->|OK| deploy[Déploiement Docker Compose]
-    deploy --> app[Traefik → Roundcube + PostgreSQL + GreenMail]
-    app --> obs[Prometheus / Loki / Tempo]
-    dd --> obs
-    obs --> graf[Grafana]
-    obs --> am[Alertmanager]
-    k6[k6] --> app
-    k6 --> obs
+flowchart TB
+    dev[Développeur] -->|push / PR| gh
+
+    subgraph github[GitHub — dépôt public, main protégée]
+        gh[GitHub Actions]
+        gh --> sec["security.yml<br/>Gitleaks · Semgrep · Trivy fs · Trivy image"]
+        sec --> gate{"security_gate.py<br/>policy.yml + exceptions.yml"}
+        gate -->|réussite sur main| dast["deploy-dast.yml<br/>pile dans le runner + OWASP ZAP"]
+        dast --> gate2{gate DAST<br/>profil dast}
+        gate & gate2 -->|SARIF| cs[Onglet Security]
+        gate -.->|check obligatoire| pr[Fusion de la PR]
+    end
+
+    subgraph secu[Pile sécurité — docker-compose.security.yml]
+        sync[scripts/sync_defectdojo.py] -->|reimport-scan| dd[("DefectDojo<br/>127.0.0.1:8081")]
+        dd -->|API, compte non admin| exp[security-exporter]
+    end
+    gh -->|artefacts, gh run download| sync
+    gh -->|API publique : statut, date, durée| exp
+
+    subgraph app[Pile applicative — webmail-net]
+        user[Utilisateurs] -->|:8080| tr[Traefik] --> rc[Roundcube] --> pg[(PostgreSQL)]
+        rc --> gm[GreenMail<br/>SMTP + IMAP]
+    end
+    zap[ZAP local] -.->|attaque| tr
+    k6[k6] -.->|charge| tr
+
+    subgraph obs[Pile observabilité — 127.0.0.1]
+        prom[(Prometheus)]
+        loki[(Loki)]
+        tempo[(Tempo)]
+        graf[Grafana<br/>Infrastructure · Application · Sécurité]
+        am[Alertmanager]
+    end
+    tr -->|métriques| prom
+    tr -->|traces OTLP| otel[OTel Collector] --> tempo
+    app -->|logs| alloy[Alloy] --> loki
+    ne[node_exporter · cAdvisor · blackbox] --> prom
+    exp -->|security_findings, security_pipeline_*| prom
+    k6 -->|remote write| prom
+    prom & loki & tempo --> graf
+    prom --> am -->|e-mail alertes@| gm
 ```
+
+| Réseau | Contenu | Exposition |
+|---|---|---|
+| `webmail-net` (172.30.0.0/24) | Traefik, Roundcube, PostgreSQL, GreenMail, pile d'observabilité, security-exporter | Webmail sur 8080 ; tout le reste sur `127.0.0.1` |
+| `defectdojo-net` | DefectDojo (nginx, uWSGI, Celery, PostgreSQL, Valkey), security-exporter | Interface DefectDojo sur `127.0.0.1:8081` |
+
+Ordre de démarrage : `docker-compose.app.yml` (crée `webmail-net`), puis `docker-compose.observability.yml`, puis `docker-compose.security.yml`.
 
 ## Choix techniques
 
@@ -172,3 +206,24 @@ flowchart LR
 - **Une politique, des profils** : la gate DAST est le même script que la gate statique, avec le même registre d'exceptions. Seuls le profil (outils évalués) et un seuil changent : une High observée sur l'application en marche bloque dès la première.
 - **Corriger au bon endroit** : les en-têtes communs (CSP) sont posés par Traefik, ce qui vaut pour toute application derrière lui ; ce qui relève de l'application (cookies) est réglé dans Roundcube ; la bannière, dans l'image.
 - **Observabilité de l'attaque** : ZAP passe par le même Traefik que les utilisateurs. Son trafic, identifié par User-Agent, apparaît dans Loki et dans les tableaux de bord, et l'alerte de force brute se déclenche. Le DAST sert aussi de test des détections.
+
+### Gestion des vulnérabilités (phase 9)
+
+```mermaid
+flowchart LR
+    gh[Artefacts GitHub Actions] --> sync[sync_defectdojo.py]
+    exc[exceptions.yml] --> sync
+    sync -->|reimport-scan<br/>1 engagement / pipeline<br/>1 test / outil| dd[(DefectDojo)]
+    dd --> exp[security-exporter]
+    exc --> exp
+    api[API GitHub] --> exp
+    exp --> prom[(Prometheus)] --> graf[Grafana] & am[Alertmanager]
+```
+
+- **DefectDojo comme registre, Prometheus comme signal** : DefectDojo garde le détail (historique des imports, déduplication, cycle de vie de chaque vulnérabilité, acceptations de risque). Prometheus ne reçoit que des compteurs. Les vulnérabilités suivent ainsi exactement le même chemin que les métriques de production : tableau de bord, règle d'alerte, Alertmanager, e-mail. Il n'y a pas de seconde chaîne de notification à maintenir dans DefectDojo.
+- **`reimport-scan` dans un test stable plutôt qu'un nouvel import à chaque exécution** : un import par exécution créerait des centaines de doublons à chaque pipeline. Le réimport dans le même test (un par outil) garde l'historique, déduplique, clôture ce qui a disparu et réactive ce qui revient. La courbe « Évolution par sévérité » montre ainsi des marches qui correspondent à de vrais changements.
+- **Une seule source pour les exceptions** : `security/exceptions.yml` reste la référence, relue en PR et appliquée par la gate. DefectDojo en reçoit une copie (acceptations de risque) pour que ses compteurs soient cohérents avec la gate, et l'exporter la lit directement pour l'alerte d'expiration. L'alerte à 7 jours prévient avant que la gate ne bloque de nouveau.
+- **Import tiré depuis le poste, pas poussé par la CI** : DefectDojo n'est publié que sur `127.0.0.1`. Plutôt que de l'exposer sur Internet pour un runner GitHub, le script local télécharge les artefacts (`gh run download`). En production, DefectDojo serait sur le réseau interne et un runner auto-hébergé appellerait l'API à la fin de chaque pipeline, avec le même script.
+- **Exporter dédié, en tâche de fond** : les sources sont interrogées toutes les 60 s (DefectDojo) ou 5 min (GitHub), indépendamment des requêtes de Prometheus. Un tableau de bord ouvert ne multiplie donc pas les appels aux API, et une source lente ne fait pas échouer la collecte. L'exporter est le seul conteneur relié aux deux réseaux : Prometheus ne voit pas DefectDojo.
+- **API GitHub sans jeton** : le dépôt est public, et aucun secret GitHub ne réside sur le poste de supervision. Les requêtes conditionnelles (`ETag`) restent largement sous la limite de 60 requêtes par heure.
+- **Surveiller la surveillance** : l'alerte `SourceSecuriteInjoignable` évite qu'un tableau de bord figé passe pour un état « tout va bien ».
