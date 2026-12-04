@@ -336,7 +336,7 @@ def tableau_detail(resultats: list[Resultat], libelles: dict) -> list[str]:
 
 def resume_markdown(ev: dict, politique_chemin: str) -> str:
     # GATE_COMMIT : commit réellement analysé, si différent de GITHUB_SHA (deploy-dast.yml
-    # déploie la tête de la PR, alors que GITHUB_SHA désigne le commit de fusion temporaire).
+    # déclenché par workflow_run analyse le commit de « Sécurité », pas la tête de main).
     sha = (os.environ.get("GATE_COMMIT") or os.environ.get("GITHUB_SHA", ""))[:7] or "local"
     ref = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME", "local")
     libelles = {l["outil"]: l["libelle"] for l in ev["lignes"]}

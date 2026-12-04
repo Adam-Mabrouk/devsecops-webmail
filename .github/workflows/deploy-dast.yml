@@ -28,8 +28,10 @@ concurrency:
 
 env:
   ZAP_IMAGE: "zaproxy/zap-stable:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
-  # Commit analysé : celui de l'exécution « Sécurité » qui a réussi, sinon celui de l'événement.
-  COMMIT: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+  # Commit analysé : celui de l'exécution « Sécurité » qui a réussi (workflow_run), sinon
+  # celui de l'événement. Pour une PR, c'est le commit de fusion (comme security.yml) : ce qui
+  # sera réellement sur main, et le commit attendu par Code Scanning pour le check « ZAP ».
+  COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
 
 jobs:
   zap:
@@ -179,7 +181,7 @@ jobs:
 
       - name: Application de la politique (profil dast + security/exceptions.yml)
         env:
-          GATE_COMMIT: ${{ env.COMMIT }}   # commit déployé et attaqué (affiché dans le Job Summary)
+          GATE_COMMIT: ${{ env.COMMIT }}   # commit déployé et attaqué (workflow_run : pas GITHUB_SHA)
         run: |
           python scripts/security_gate.py \
             --politique security/policy.yml \

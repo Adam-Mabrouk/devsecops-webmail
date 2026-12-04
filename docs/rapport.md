@@ -526,7 +526,7 @@ Pipeline sur GitHub (PR #6) : vraie capture de la page publique de l'exécution,
 ![Job Summary de la gate DAST](captures/28-github-dast-job-summary.png)
 *Capture 28 — Job Summary de la gate DAST : 0 High, 3 Medium couverts par l'exception `csp-roundcube` (responsable, échéance 2027-06-02), décision « autorisée » (reconstitution).*
 
-Envoi SARIF : analyse « ZAP » acceptée par Code Scanning, **43 résultats** (catégorie `zap`), avec des emplacements lisibles (`dast/localhost_8080/_task=login`…). Pour une PR, ils sont rattachés à `refs/pull/6/head`, puisque c'est la tête de la PR qui est déployée. Après la fusion, l'exécution déclenchée sur `main` les rattache à la branche par défaut.
+Envoi SARIF : analyse « ZAP » acceptée par Code Scanning, **43 résultats** (catégorie `zap`), avec des emplacements lisibles (`dast/localhost_8080/_task=login`…). Pour une PR, le DAST déploie le **commit de fusion**, comme `security.yml`. Au début, il déployait la tête de la branche : les résultats étaient rattachés à `refs/pull/6/head`, et le check « ZAP » de Code Scanning, qui attend le commit de fusion, restait « en attente ». Après la fusion, l'exécution déclenchée sur `main` rattache les résultats à la branche par défaut.
 
 Captures à prendre avec un compte connecté :
 
@@ -549,6 +549,7 @@ Captures à prendre avec un compte connecté :
 | CSP sans `'unsafe-eval'` : liste des messages vide, sans erreur affichée | Trouvé par un test fonctionnel (e-mail HTML + pièce jointe) ; `'unsafe-eval'` ajouté, risque accepté et daté |
 | Envoi SARIF refusé par Code Scanning : `SARIF URI scheme "http" did not match the checkout URI scheme "file"` (ZAP place l'URL testée comme emplacement) | `scripts/zap_sarif.py` : chaque URL devient un chemin fictif `dast/localhost_8080/…`, l'URL complète restant en tête du message de l'alerte |
 | Gitleaks : faux positif de la règle `roundcube-des-key` sur la commande `sed` du workflow (`…_DES_KEY=.*/…` lu comme une clé de 24 caractères) | Ligne réécrite (fonction `definir`). Le commit déjà poussé restait dans l'historique analysé : commit propre recréé sur la branche `phase-8-dast-zap`, ancienne branche supprimée (même méthode qu'en phase 7) |
+| Check « ZAP » de Code Scanning bloqué « en attente » sur la PR : le DAST analysait la tête de la branche, Code Scanning attendait le commit de fusion | Le DAST déploie le commit de fusion pour une PR (`github.sha`), comme `security.yml` |
 | Les exceptions Trivy apparaissaient « inutilisées » dans le profil DAST | Filtre : seules les exceptions des outils du profil sont évaluées |
 
 **Limites** : pas d'exploration AJAX ; DAST d'environ 15 minutes, et non un *full scan* ; check DAST non encore obligatoire sur `main` (il peut être ajouté à la protection une fois sa durée stabilisée).
