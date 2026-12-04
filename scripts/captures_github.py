@@ -1,4 +1,4 @@
-"""Captures d'écran des pages GitHub du projet (Playwright).
+r"""Captures d'écran des pages GitHub du projet (Playwright).
 
 Le dépôt est public depuis la phase 7 : les pages d'Actions et de pull request sont
 capturées telles qu'un visiteur NON CONNECTÉ les voit (vraies captures du site) :
@@ -16,6 +16,10 @@ script reconstitue la page à partir du résumé RÉEL produit par la gate (arte
 
   14-github-job-summary.png         Job Summary de l'exécution sur main
   19-github-job-summary-bloque.png  Job Summary de l'exécution bloquée
+
+Phase 8 (option --dast <id d'exécution de deploy-dast.yml>), seules captures prises :
+  27-github-dast-execution.png      Exécution « Déploiement et DAST » : jobs, annotations, artefacts
+  28-github-dast-job-summary.png    Job Summary de la gate DAST (reconstitution, artefact security-gate-dast)
 
 Utilisation (depuis la racine du dépôt, venv des captures, gh authentifié) :
   .venv\Scripts\python scripts/captures_github.py --run-main <id> --run-bloque <id> --pr <numéro>
@@ -136,9 +140,9 @@ def entete(run: dict, jobs: list, artefacts: list) -> str:
     </div>"""
 
 
-def vue_resume(repo: str, run: dict, jobs: list, artefacts: list) -> str:
+def vue_resume(repo: str, run: dict, jobs: list, artefacts: list, artefact: str = "security-gate") -> str:
     with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run(["gh", "run", "download", str(run["id"]), "-n", "security-gate", "-D", tmp, "-R", repo],
+        subprocess.run(["gh", "run", "download", str(run["id"]), "-n", artefact, "-D", tmp, "-R", repo],
                        check=True, capture_output=True)
         markdown = (Path(tmp) / "resume.md").read_text(encoding="utf-8")
     rendu = subprocess.run(["gh", "api", "markdown", "-f", f"text={markdown}", "-f", "mode=gfm", "-f", f"context={repo}"],
@@ -188,10 +192,10 @@ def capturer_pages(repo: str, run_main: dict, run_bloque: dict | None, pr: int |
         navigateur.close()
 
 
-def capturer_resume(repo: str, run: dict, nom: str) -> None:
+def capturer_resume(repo: str, run: dict, nom: str, artefact: str = "security-gate") -> None:
     jobs = gh_json("api", f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]
     artefacts = gh_json("api", f"repos/{repo}/actions/runs/{run['id']}/artifacts")["artifacts"]
-    document = vue_resume(repo, run, jobs, artefacts)
+    document = vue_resume(repo, run, jobs, artefacts, artefact)
     with sync_playwright() as pw:
         navigateur = pw.chromium.launch()
         onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
@@ -206,8 +210,25 @@ def main() -> int:
     p.add_argument("--run-main", help="exécution de security.yml sur main (défaut : dernier push)")
     p.add_argument("--run-bloque", help="exécution bloquée par la gate (défaut : dernier échec)")
     p.add_argument("--pr", type=int, help="pull request de démonstration (défaut : celle de l'exécution bloquée)")
+    p.add_argument("--dast", help="exécution de deploy-dast.yml : ne prend que les captures 27 et 28 (phase 8)")
     a = p.parse_args()
     repo = depot()
+    SORTIE.mkdir(parents=True, exist_ok=True)
+
+    if a.dast:
+        run_dast = gh_json("api", f"repos/{repo}/actions/runs/{a.dast}")
+        with sync_playwright() as pw:
+            navigateur = pw.chromium.launch()
+            onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
+            reponse = onglet.goto(f"https://github.com/{repo}/actions/runs/{a.dast}", wait_until="networkidle")
+            if reponse is None or reponse.status != 200:
+                sys.exit("Page d'exécution inaccessible sans connexion")
+            onglet.wait_for_timeout(1500)
+            onglet.screenshot(path=str(SORTIE / "27-github-dast-execution.png"), full_page=True)
+            navigateur.close()
+        print("capture :", SORTIE / "27-github-dast-execution.png")
+        capturer_resume(repo, run_dast, "28-github-dast-job-summary.png", "security-gate-dast")
+        return 0
 
     def run(identifiant):
         return gh_json("api", f"repos/{repo}/actions/runs/{identifiant}")

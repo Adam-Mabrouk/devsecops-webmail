@@ -21,3 +21,14 @@ Prérequis : les deux piles sont démarrées. Connectez-vous dans Roundcube (htt
 - Alertmanager (http://127.0.0.1:9093) ;
 - le panneau « Alertes actives » des tableaux de bord ;
 - la boîte `alertes@` dans Roundcube.
+
+## Démonstration du DAST (phase 8)
+
+| Étape | Action | Ce qu'on observe |
+|---|---|---|
+| 1 | Lancer le scan ZAP local (commandes du README, section « Analyse dynamique ») | ZAP déroule baseline, exploration connectée, scan actif (≈ 5 min) |
+| 2 | Grafana → tableau de bord Sécurité pendant le scan | Connexions échouées par milliers depuis 172.30.0.1, charges d'injection dans « Comptes visés », 4xx Traefik |
+| 3 | Boîte `alertes@` dans Roundcube | E-mail « Force brute sur le webmail » (alerte ForceBruteConnexion) |
+| 4 | Ouvrir `reports/zap/zap-report.html` | Aucune High ; 3 Medium CSP acceptées (`csp-roundcube`) |
+| 5 | `python scripts/security_gate.py --profil dast --rapports <dossier contenant rapport-zap/zap-report.json>` | Décision « autorisée », risques acceptés listés |
+| 6 | GitHub → Actions → « Déploiement et DAST » | Même scan dans le runner, Job Summary de la gate DAST, SARIF dans l'onglet Security |

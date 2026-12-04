@@ -80,7 +80,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | 5 | Alertes (8 règles, e-mails d'alerte et de résolution) | ✅ |
 | 6 | Pipeline de sécurité (Gitleaks, Semgrep, Trivy, security gate) | ✅ |
 | 7 | Politique de blocage (protection de `main`, risques acceptés, image non-root) | ✅ |
-| 8 | DAST (ZAP) | ⏳ |
+| 8 | DAST (ZAP baseline + scan authentifié, CSP, cookies SameSite) | ✅ |
 | 9 | DefectDojo | ⏳ |
 | 10 | Tests de charge (k6) | ⏳ |
 | 11 | Scénario de démonstration | ⏳ |
@@ -95,6 +95,22 @@ gh run list --workflow security.yml          # dernières exécutions
 gh run watch                                  # suivre l'exécution en cours
 gh run download <id> -D reports/run           # rapports JSON/SARIF et décision de la gate
 python scripts/security_gate.py --rapports reports/run --sortie reports/gate   # rejouer la décision en local
+```
+
+## Analyse dynamique (DAST)
+
+`.github/workflows/deploy-dast.yml` démarre la pile applicative dans le runner et l'attaque avec OWASP ZAP 2.17.1 (`security/zap/automation.yaml`) : baseline passif, puis scan authentifié (session ouverte par `scripts/zap_session.py`), puis gate DAST (`--profil dast` : High → blocage, Medium → avertissement). Il se déclenche après une exécution réussie de « Sécurité » sur `main`, sur pull request et à la demande.
+
+```bash
+# Scan local contre http://localhost:8080 (Git Bash ; identifiants lus dans .env)
+export ZAP_UTILISATEUR="$(grep ^TEST_USER_LOGIN= .env | cut -d= -f2)@$(grep ^MAIL_DOMAIN= .env | cut -d= -f2)"
+export ZAP_MOT_DE_PASSE="$(grep ^TEST_USER_PASSWORD= .env | cut -d= -f2)"
+mkdir -p reports/zap/plan && chmod -R 777 reports/zap
+sed 's#${ZAP_CIBLE}#http://localhost:8080#g' security/zap/automation.yaml > reports/zap/plan/automation.yaml
+export ZAP_COOKIE=$(python scripts/zap_session.py --cible http://localhost:8080)
+MSYS_NO_PATHCONV=1 docker run --rm --network host --shm-size=2g -e ZAP_COOKIE \
+  -v "$(pwd -W)/reports/zap/plan:/zap/wrk/config:ro" -v "$(pwd -W)/reports/zap:/zap/wrk/rapports" \
+  zaproxy/zap-stable:2.17.1 zap.sh -cmd -port 8099 -autorun /zap/wrk/config/automation.yaml
 ```
 
 ## Sécurité du dépôt

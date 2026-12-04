@@ -120,7 +120,35 @@ def lire_trivy(donnees, outil: str, conf: dict) -> list[Resultat]:
     return res
 
 
-LECTEURS = {"gitleaks": lire_gitleaks, "semgrep": lire_semgrep, "trivy": lire_trivy}
+def lire_zap(donnees, outil: str, conf: dict) -> list[Resultat]:
+    """Rapport ZAP « traditional-json » : un résultat par type d'alerte et par site.
+
+    riskcode 3/2/1/0 = High/Medium/Low/Informational ; Informational est classé
+    « unknown » (compté, jamais bloquant). Les alertes de confiance « False Positive »
+    (confidence 0, marquées dans ZAP) sont ignorées.
+    """
+    risques = {"3": "high", "2": "medium", "1": "low", "0": "unknown"}
+    res = []
+    for site in donnees.get("site", []) or []:
+        for a in site.get("alerts", []) or []:
+            if str(a.get("confidence")) == "0":
+                continue
+            instances = a.get("instances") or []
+            premiere = instances[0] if instances else {}
+            emplacement = f"{premiere.get('method', '')} {premiere.get('uri', site.get('@name', '?'))}".strip()
+            nb = int(a.get("count") or len(instances) or 1)
+            if nb > 1:
+                emplacement += f" (+{nb - 1})"
+            cwe = a.get("cweid")
+            lien = f"https://www.zaproxy.org/docs/alerts/{a.get('pluginid')}/" if a.get("pluginid") else ""
+            res.append(Resultat(outil, risques.get(str(a.get("riskcode")), "unknown"),
+                                str(a.get("alertRef") or a.get("pluginid", "?")),
+                                f"{a.get('name') or a.get('alert')}" + (f" (CWE-{cwe})" if cwe and str(cwe) not in ("-1", "0") else ""),
+                                emplacement, True, lien, composant=site.get("@name", "")))
+    return res
+
+
+LECTEURS = {"gitleaks": lire_gitleaks, "semgrep": lire_semgrep, "trivy": lire_trivy, "zap": lire_zap}
 
 
 # --------------------------------------------------------------------------- exceptions
@@ -190,15 +218,29 @@ def appliquer_exceptions(resultats: list[Resultat], exceptions: list[dict], regl
 
 # --------------------------------------------------------------------------- évaluation
 
-def evaluer(politique: dict, dossier: Path, chemin_exceptions: Path | None, aujourd_hui: date) -> dict:
-    seuils = politique["seuils"]
+def evaluer(politique: dict, dossier: Path, chemin_exceptions: Path | None, aujourd_hui: date,
+            profil: str | None = None) -> dict:
+    # Un profil choisit les outils évalués et peut remplacer les seuils globaux
+    # (ex. « dast » : ZAP seul, High bloquant dès 1).
+    conf_profil = (politique.get("profils") or {}).get(profil or "", {}) if profil else {}
+    if profil and not conf_profil:
+        sys.exit(f"Profil inconnu dans la politique : {profil}")
+    seuils = {**politique["seuils"], **(conf_profil.get("seuils") or {})}
+    outils_profil = conf_profil.get("outils")
     regles_exc = politique.get("exceptions") or {}
     lignes = []          # une ligne du tableau par outil
     bloquants, acceptes, non_bloquants = [], [], []
     erreurs: list[str] = []
     exceptions = charger_exceptions(chemin_exceptions, erreurs)
+    if outils_profil is not None:
+        # Une exception limitée à des outils hors du profil ne concerne pas cette
+        # évaluation (sinon elle serait déclarée à tort « inutilisée »).
+        exceptions = [e for e in exceptions
+                      if not e.get("outils") or set(e["outils"]) & set(outils_profil)]
 
     for outil, conf in politique["outils"].items():
+        if outils_profil is not None and outil not in outils_profil:
+            continue
         fichier = dossier / conf["rapport"]
         libelle = conf.get("libelle", outil)
         if not fichier.is_file():
@@ -261,7 +303,7 @@ def evaluer(politique: dict, dossier: Path, chemin_exceptions: Path | None, aujo
     bloque = bool(erreurs) or any(r["etat"] == "bloque" for r in regles)
     return {"bloque": bloque, "erreurs": erreurs, "lignes": lignes, "regles": regles, "total": total,
             "bloquants": bloquants, "acceptes": acceptes, "non_bloquants": non_bloquants,
-            "exceptions": etat_exceptions, "alerte_jours": alerte_jours}
+            "exceptions": etat_exceptions, "alerte_jours": alerte_jours, "profil": profil}
 
 
 def compter(resultats: list[Resultat]) -> dict[str, int]:
@@ -293,23 +335,26 @@ def tableau_detail(resultats: list[Resultat], libelles: dict) -> list[str]:
 
 
 def resume_markdown(ev: dict, politique_chemin: str) -> str:
-    sha = os.environ.get("GITHUB_SHA", "")[:7] or "local"
+    # GATE_COMMIT : commit réellement analysé, si différent de GITHUB_SHA (deploy-dast.yml
+    # déclenché par workflow_run analyse le commit de « Sécurité », pas la tête de main).
+    sha = (os.environ.get("GATE_COMMIT") or os.environ.get("GITHUB_SHA", ""))[:7] or "local"
     ref = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME", "local")
     libelles = {l["outil"]: l["libelle"] for l in ev["lignes"]}
+    nom = f"Security gate ({ev['profil']})" if ev.get("profil") else "Security gate"
     md = []
     if ev["bloque"]:
-        md.append("## ❌ Security gate : pipeline bloquée")
+        md.append(f"## ❌ {nom} : pipeline bloquée")
     elif any(r["etat"] == "avertissement" for r in ev["regles"]):
-        md.append("## ⚠️ Security gate : pipeline autorisée, avec avertissements")
+        md.append(f"## ⚠️ {nom} : pipeline autorisée, avec avertissements")
     else:
-        md.append("## ✅ Security gate : pipeline autorisée")
+        md.append(f"## ✅ {nom} : pipeline autorisée")
     md.append(f"\nCommit `{sha}` · branche `{ref}` · politique `{politique_chemin}`\n")
 
     for e in ev["erreurs"]:
         md.append(f"> [!CAUTION]\n> {e} : la pipeline est bloquée par précaution.\n")
 
     md.append("### Vulnérabilités par outil et par sévérité\n")
-    md.append("| Outil | 🟥 Critical | 🟧 High | 🟨 Medium | 🟦 Low | ⬜ Unknown | Total | Effet |")
+    md.append("| Outil | 🟥 Critical | 🟧 High | 🟨 Medium | 🟦 Low | ⬜ Unknown / Info | Total | Effet |")
     md.append("|---|---:|---:|---:|---:|---:|---:|---|")
 
     def ligne(nom, c, effet, gras=False):
@@ -405,6 +450,8 @@ def main() -> int:
     p.add_argument("--sortie", default="reports/gate")
     p.add_argument("--resume", help="fichier où AJOUTER le résumé Markdown (ex. $GITHUB_STEP_SUMMARY)")
     p.add_argument("--workflow", default=os.environ.get("GITHUB_WORKFLOW", "security"))
+    p.add_argument("--profil", help="profil de la politique (outils et seuils), ex. securite, dast ; "
+                                    "défaut : « profil_par_defaut » de la politique")
     p.add_argument("--proposer-exceptions", action="store_true",
                    help="afficher un squelette d'exceptions pour les Critical/High bloquants, sans rien écrire")
     a = p.parse_args()
@@ -412,7 +459,8 @@ def main() -> int:
     politique = yaml.safe_load(Path(a.politique).read_text(encoding="utf-8"))
     chemin_exc = a.exceptions or (politique.get("exceptions") or {}).get("fichier")
     aujourd_hui = date.fromisoformat(os.environ["GATE_DATE"]) if os.environ.get("GATE_DATE") else date.today()
-    ev = evaluer(politique, Path(a.rapports), Path(chemin_exc) if chemin_exc else None, aujourd_hui)
+    profil = a.profil or politique.get("profil_par_defaut")
+    ev = evaluer(politique, Path(a.rapports), Path(chemin_exc) if chemin_exc else None, aujourd_hui, profil)
 
     if a.proposer_exceptions:
         print(proposer_exceptions(ev))

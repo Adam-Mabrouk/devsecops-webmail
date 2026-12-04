@@ -135,3 +135,22 @@ exceptions:
     accepte_par: Adam Mabrouk (responsable sécurité du projet)
     date: 2026-12-04
     expiration: 2027-03-04
+
+  # ---------------------------------------------------------------- Medium (180 jours max)
+  - reference: csp-roundcube
+    ids: ["10055-5", "10055-6", "10055-10"]
+    outils: [zap]
+    justification: >-
+      Politique CSP ajoutée en phase 8 (en-tête absent auparavant). Roundcube 1.7 injecte
+      sa configuration par des scripts et des styles en ligne et exécute le code de ses
+      réponses AJAX par eval() : sans 'unsafe-inline' l'interface ne démarre pas, sans
+      'unsafe-eval' la liste des messages reste vide (testé). Ces trois alertes ZAP
+      décrivent donc une limite de l'application, pas un oubli de configuration.
+    mesures: >-
+      Reste de la CSP fermé (default-src 'self', object-src 'none', base-uri, form-action
+      et frame-ancestors 'self', images distantes bloquées) ; HTML des e-mails assaini par
+      Roundcube (washtml) ; cookies HttpOnly + SameSite=Strict ; revoir à chaque version
+      majeure de Roundcube (abandon de eval() prévu par le projet).
+    accepte_par: Adam Mabrouk (responsable sécurité du projet)
+    date: 2026-12-04
+    expiration: 2027-06-02

@@ -20,7 +20,9 @@ flowchart LR
     dev[Développeur] -->|push / PR| gh[GitHub Actions]
     gh --> sec[Gitleaks · Semgrep · Trivy fs · Trivy image]
     sec --> gate{security-gate<br/>policy.yml}
-    gate -->|OK| app
+    gate -->|OK| dast[deploy-dast.yml<br/>pile dans le runner + ZAP]
+    dast --> gate2{gate DAST<br/>profil dast}
+    zap[ZAP local] -.->|attaque| tr
     subgraph app[Application — webmail-net]
         tr[Traefik :8080] --> rc[Roundcube] --> pg[(PostgreSQL)]
         rc --> gm[GreenMail SMTP/IMAP]
@@ -39,7 +41,7 @@ flowchart LR
 | Logs | Loki 3.7.11, Grafana Alloy v1.22.0, docker-socket-proxy v0.4.2 (lecture seule) |
 | Traces | OpenTelemetry Collector 0.166.0, Tempo 2.10.10 |
 | Visualisation et alertes | Grafana 13.3.2, Alertmanager v0.35.1 |
-| CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0 (phase 6) ; ZAP, DefectDojo, k6 (phases suivantes) |
+| CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0 (phase 6), OWASP ZAP 2.17.1 (phase 8) ; DefectDojo, k6 (phases suivantes) |
 
 ## 3. Déroulement par phase
 
@@ -398,3 +400,156 @@ Captures à prendre avec un compte connecté (pages réservées au propriétaire
 | Job Summary, onglet Security et bloc de fusion invisibles sans connexion | Vraies captures pour les pages publiques ; reconstitution marquée pour le Job Summary ; liste des captures à prendre soi-même |
 | PR de documentation #4 bloquée : la valeur du secret factice était recopiée dans le rapport | Valeur retirée ; nouvelle branche sans le commit fautif (corriger dans un commit suivant ne suffit pas, l'historique est analysé), PR #4 fermée et branche supprimée |
 | Avertissement Medium permanent (194 CVE Medium sans correctif) | Conservé volontairement : la matrice dit « avertir ». Le faire taire demanderait une exception par CVE, ce qui diluerait le registre |
+
+### Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP
+
+**Objectif** : attaquer l'application **en fonctionnement**, avec et sans session, dans la pipeline et en local. Appliquer la même politique de blocage aux résultats, et vérifier que l'attaque est visible dans l'observabilité.
+
+#### En-tête Host de confiance (constat Semgrep de la phase 6)
+
+`$config['trusted_host_patterns'] = ['localhost', '127.0.0.1', 'traefik', 'roundcube']` (`app/config/custom.inc.php`). Roundcube construit certaines URL et le domaine des Message-ID à partir de l'en-tête `Host`, que le client contrôle. Test direct de `rcube_utils::server_name()` dans le conteneur :
+
+| En-tête Host | Résultat |
+|---|---|
+| `localhost:8080`, `traefik`, `roundcube:8080` | conservé (navigateur, sonde blackbox, réseau interne) |
+| `attaquant.example:8080` | remplacé par `localhost`, et journalisé : `Specified host is not trusted. Using 'localhost'.` |
+
+#### Plan ZAP (`security/zap/automation.yaml`)
+
+Image `zaproxy/zap-stable:2.17.1`, épinglée par empreinte dans le workflow. Automation Framework, en trois temps :
+
+1. **baseline passif, sans session** : exploration (2 min) et analyse passive ; rapports `zap-baseline.html/.json` ;
+2. **scan authentifié** : exploration des pages connectées (3 min, sans soumission de formulaire), puis **scan actif limité** (10 min au total, 1 min par règle). Sont exclues la déconnexion (`_task=logout`), la page de connexion du contexte connecté et les actions destructives (`delete`, `purge`, `expunge`, `move`…) ;
+3. **rapports finaux** HTML, JSON et SARIF.
+
+ZAP tourne en réseau hôte et vise `http://localhost:8080`, comme un navigateur. Son proxy interne passe sur 8099, car 8080 est le webmail. Une règle `replacer` donne à toutes ses requêtes le User-Agent `OWASP-ZAP-DAST`, pour isoler le trafic d'attaque dans Loki.
+
+#### Authentification : plan B
+
+Le temps passé sur l'authentification native de ZAP a été limité à 30 minutes. Hypothèses vérifiées une par une :
+
+| Piste | Constat |
+|---|---|
+| `trusted_host_patterns` | Hors de cause : ZAP appelle `localhost`, autorisé, et Roundcube journalise bien `Successful login` |
+| Jeton CSRF `_token` | Géré par la méthode *browser-based* (un vrai Firefox lit la page) ; étapes explicites ajoutées (`#rcmloginuser`, `#rcmloginpwd`, `#rcmloginsubmit`) |
+| Indicateurs | `loggedInRegex` sur `_task=logout`, `loggedOutRegex` sur `rcmloginuser`, déconnexion exclue |
+| Variable de cible | **Vraie cause n° 1** : `Failed sending poll request to ${ZAP_CIBLE}/…`. ZAP ne substitue pas la variable dans l'URL de vérification. Corrigé : URL écrite par `sed` avant le lancement |
+| Gestion de session | *Autodetect* choisissait une session « par en-tête » ; `cookie` forcé |
+
+Malgré ces corrections, ZAP signalait toujours `insight.auth.failure = 100 %` : ses requêtes de vérification recevaient la page de connexion. **Plan B**, retenu :
+
+- `scripts/zap_session.py` (bibliothèque standard) se connecte comme un navigateur : GET de la page de connexion, lecture de `_token`, POST `_task=login&_action=login&_user&_pass`, puis contrôle que la boîte de réception contient le lien de déconnexion ;
+- le cookie `roundcube_sessid` + `roundcube_sessauth` est passé à ZAP par variable d'environnement, jamais écrit sur disque. Un job `replacer` l'injecte dans chaque requête **après** le baseline, qui reste anonyme ;
+- après le scan, `zap_session.py --verifier` contrôle que la session est toujours ouverte. Dans la pipeline, une session perdue fait **échouer** le job : un scan « authentifié » qui aurait tourné déconnecté donnerait un faux vert.
+
+Durée de validité : Roundcube accepte le cookie `sessauth` pendant le créneau courant plus deux créneaux de `session_lifetime / 2`, soit de 30 à 45 minutes, largement plus que le scan. La session lie aussi l'adresse IP (`ip_check`) : le script et ZAP tournent sur la même machine, et Traefik voit donc la même IP.
+
+#### Pipeline `.github/workflows/deploy-dast.yml`
+
+| Déclencheur | Rôle |
+|---|---|
+| `workflow_run` de « Sécurité » **réussi** sur `main` | On n'attaque que ce qui a passé la gate statique. Le commit analysé est `workflow_run.head_sha`. L'exécution planifiée du lundi de « Sécurité » déclenche donc aussi un DAST hebdomadaire |
+| `pull_request` vers `main` | Le DAST s'exécute avant la fusion |
+| `workflow_dispatch` | Lancement manuel |
+
+Job « Déploiement + OWASP ZAP » :
+
+1. `.env` éphémère avec des secrets aléatoires masqués (`openssl rand`) ;
+2. `docker compose -f docker-compose.app.yml up -d --build --wait` (Traefik, Roundcube, PostgreSQL, GreenMail) ;
+3. ouverture de la session, puis ZAP ;
+4. vérification de la session ;
+5. artefacts `rapport-zap` (HTML, JSON, SARIF, baseline) et `journaux-dast` (Traefik et Roundcube pendant l'attaque) ;
+6. envoi du SARIF dans l'onglet Security (catégorie `zap`), après conversion des URL en chemins par `scripts/zap_sarif.py`.
+
+Job « Security gate DAST (ZAP) » : `security_gate.py --profil dast`. Un **profil** de la politique choisit les outils évalués et peut durcir les seuils :
+
+| Sévérité ZAP | Décision (profil `dast`) |
+|---|---|
+| High | **Bloquer dès 1** : une faille exploitable observée sur l'application en fonctionnement |
+| Medium | Avertir |
+| Low, Informational | Compter |
+| Confiance « False Positive » (marquée dans ZAP) | Ignorée |
+
+Les exceptions de `security/exceptions.yml` s'appliquent. Celles qui ne visent que Trivy ne sont pas évaluées dans ce profil (sans ce filtre, elles apparaissaient à tort comme « inutilisées »). Le rapport absent bloque (*fail-closed*). Le tableau du Job Summary est le même que celui de la phase 7.
+
+#### Résultats et explication de chaque alerte
+
+Scan local complet contre `http://localhost:8080`, avant puis après les corrections. **Aucune alerte High** : les règles actives (injection SQL, XSS réfléchi et persistant, traversée de répertoire, injection de commande, SSRF…) n'ont rien confirmé. Les charges utiles sont visibles dans les journaux (`/bin/sleep 15`, `c:/Windows/system.ini`, `">alert(1);`).
+
+| Alerte ZAP | Risque | Verdict | Suite donnée |
+|---|---|---|---|
+| Content Security Policy (CSP) Header Not Set (10038) | Medium | **Vrai problème** : aucune défense en profondeur contre le XSS, pour une application qui affiche du HTML venu de l'extérieur | **Corrigé** : CSP dans le middleware Traefik `security-headers` |
+| CSP : `script-src 'unsafe-inline'`, `'unsafe-eval'`, `style-src 'unsafe-inline'` (10055) | Medium | **Vrai, mais imposé par Roundcube** : scripts et styles en ligne, et `eval()` du code des réponses AJAX. Sans `'unsafe-eval'`, la liste des messages reste vide (constaté) | **Accepté** : exception `csp-roundcube`, 180 jours, avec les mesures compensatoires |
+| Cookie without SameSite Attribute (10054) | Low | **Vrai** : les cookies de session partaient aussi sur des requêtes venues d'autres sites | **Corrigé** : `session_samesite = 'Strict'` |
+| In Page Banner Information Leak (10009) | Low | **Vrai** : `Apache/2.4.71 (Debian) Server at localhost Port 8080` sur les pages d'erreur Apache | **Corrigé** : `ServerTokens Prod`, `ServerSignature Off` dans l'image |
+| Timestamp Disclosure - Unix (10096) | Low | **Faux positif** : paramètres de cache des fichiers statiques (`?s=1795431776`, date de construction des fichiers) | Aucune |
+| Information Disclosure - Suspicious Comments (10027) | Info | **Faux positif** : mots « later », « select »… dans les commentaires de licence des JavaScript de Roundcube | Aucune |
+| User Controllable HTML Element Attribute (10031) | Info | **Faux positif** : `_task`/`_url` sont recopiés dans le formulaire, mais encodés en HTML (`%22%3E%3Cscript…` reste inerte) ; aucune XSS confirmée par le scan actif | Aucune |
+| Authentication Request Identified, Session Management Response Identified, Modern Web Application, User Agent Fuzzer | Info | Informatif : ZAP décrit ce qu'il a reconnu (formulaire de connexion, cookies de session, application JavaScript, réponses selon le navigateur) | Aucune |
+
+Bilan : 1 Medium + 3 Low réels avant corrections → 0 Medium pris en compte (3 acceptés et datés), 1 Low (faux positif) après. **Gate DAST : autorisée.**
+
+Vérification fonctionnelle de la CSP : connexion, liste des messages, affichage d'un e-mail HTML avec pièce jointe, rédaction, paramètres. Les images distantes restent bloquées. Le premier essai, sans `'unsafe-eval'`, **cassait la liste des messages** sans aucune erreur visible dans la console capturée par Playwright : seul un test fonctionnel l'a révélé.
+
+#### Effet de l'attaque dans l'observabilité
+
+Le scan est visible sans outil supplémentaire, dans la même plateforme que la production :
+
+- **Loki** : environ 2 000 requêtes par minute avec le User-Agent `OWASP-ZAP-DAST`, réparties par code de statut (200, 401, 404) ;
+- **tableau de bord Sécurité** : 2 573 connexions échouées en quelques minutes depuis une seule IP, qui déclenchent l'alerte **ForceBruteConnexion** (CRITICAL, e-mail via Alertmanager). Les charges d'injection de ZAP apparaissent comme « comptes visés » (`"><`, `#javascript:alert(5397)`, `http://\…owasp.org`), et le panneau Traefik compte 3 060 réponses 4xx ;
+- **tableau de bord Application** : jusqu'à 80 req/s et 48,7 % de 4xx, p95 portée à 440 ms, aucune 5xx, disponibilité 100 %.
+
+Les compteurs `security_findings{tool="zap"}` sont déjà écrits par la gate (`security_metrics.prom`) ; leur export vers Prometheus arrive en phase 9 (DefectDojo). Les panneaux « Vulnérabilités » affichent donc encore « Pas encore de données ».
+
+#### Captures
+
+![Rapport ZAP avant corrections](captures/23-zap-rapport-avant-corrections.png)
+*Capture 23 — Rapport HTML ZAP, avant corrections : 0 High, 1 Medium (CSP absente), 3 Low (SameSite, bannière Apache, horodatages).*
+
+![Attaque ZAP dans Loki](captures/24-grafana-loki-attaque-zap.png)
+*Capture 24 — Grafana Explore (Loki) : requêtes de ZAP vues par Traefik, par minute et par code de statut. Deux vagues : baseline et exploration, puis scan actif (401 des connexions forcées, 404 des chemins devinés).*
+
+![Tableau de bord Sécurité pendant l'attaque](captures/25-dashboard-securite-attaque-zap.png)
+*Capture 25 — Tableau de bord Sécurité après le scan : alerte ForceBruteConnexion en cours, 2 573 connexions échouées, charges d'injection dans « Comptes visés », 3 060 réponses 4xx.*
+
+![Tableau de bord Application pendant l'attaque](captures/26-dashboard-application-attaque-zap.png)
+*Capture 26 — Tableau de bord Application sur la même période : jusqu'à 80 req/s, taux de 4xx jusqu'à 48,7 %, latence p95 portée à 440 ms, mais 0 % de 5xx et disponibilité 100 % : le webmail encaisse l'attaque. En bas, les chemins devinés par ZAP (`/swagger.yaml`, `/openapi.yaml`) en 404.*
+
+![Rapport ZAP après corrections](captures/29-zap-rapport-apres-corrections.png)
+*Capture 29 — Rapport HTML ZAP, après corrections : la CSP absente, le cookie sans SameSite et la bannière ont disparu ; restent les trois faiblesses de la CSP imposées par Roundcube (acceptées) et des alertes informatives.*
+
+Pipeline sur GitHub (PR #6) : vraie capture de la page publique de l'exécution, et Job Summary reconstitué à partir du résumé réel produit par la gate (artefact `security-gate-dast`), car GitHub ne l'affiche qu'aux utilisateurs connectés :
+
+![Exécution DAST sur GitHub](captures/27-github-dast-execution.png)
+*Capture 27 — Exécution « Déploiement et DAST » de la PR #6 : déploiement + ZAP (≈ 4 min), puis gate DAST, toutes deux vertes ; artefacts `rapport-zap` (HTML, JSON, SARIF), `journaux-dast`, `security-gate-dast`.*
+
+![Job Summary de la gate DAST](captures/28-github-dast-job-summary.png)
+*Capture 28 — Job Summary de la gate DAST : 0 High, 3 Medium couverts par l'exception `csp-roundcube` (responsable, échéance 2027-06-02), décision « autorisée » (reconstitution).*
+
+Envoi SARIF : analyse « ZAP » acceptée par Code Scanning, **43 résultats** (catégorie `zap`), avec des emplacements lisibles (`dast/localhost_8080/_task=login`…). Pour une PR, le DAST déploie le **commit de fusion**, comme `security.yml`. Au début, il déployait la tête de la branche : les résultats étaient rattachés à `refs/pull/6/head`, et le check « ZAP » de Code Scanning, qui attend le commit de fusion, restait « en attente ». Après la fusion, l'exécution déclenchée sur `main` rattache les résultats à la branche par défaut.
+
+Captures à prendre avec un compte connecté :
+
+| Fichier prévu | Page |
+|---|---|
+| `30-github-security-zap.png` | Onglet *Security* → *Code scanning*, filtre `tool:ZAP` (alertes DAST, après l'exécution sur `main`) |
+| `28-…` (remplacement) | Job Summary réel du job « Security gate DAST (ZAP) » |
+
+#### Difficultés
+
+| Problème | Correction |
+|---|---|
+| `Address already in use` : en réseau hôte, le proxy interne de ZAP voulait le port 8080 du webmail | `zap.sh -port 8099` |
+| Authentification native de ZAP en échec (100 %) | Variable non substituée dans `pollUrl` corrigée, puis **plan B** (voir plus haut) après 30 minutes |
+| Exploration AJAX (Firefox) : ZAP bloqué plusieurs minutes à la fermeture du navigateur | Job retiré. Limite de couverture : les actions découvertes seulement par JavaScript ne sont pas explorées |
+| Les requêtes du scan actif n'avaient pas de User-Agent (l'option `-config` ne s'applique pas à elles) : impossible de les isoler dans Loki | Règle `replacer` sur l'en-tête User-Agent, pour toutes les requêtes |
+| Rapport final vide au premier essai | Conséquence de l'échec d'authentification ; résolu par le plan B |
+| Première exécution complète : génération du rapport SARIF bloquée **2 h 06** pendant une coupure Internet, session expirée entre-temps | Le modèle SARIF dépend du réseau. En CI la génération prend quelques secondes ; le contrôle `--verifier` signale ce cas au lieu de publier un faux vert |
+| Le scan actif attaque aussi le formulaire de connexion (Roundcube lit `_task=login` dans le **corps** du POST, invisible pour les exclusions d'URL) | Conservé volontairement : c'est la principale surface non authentifiée. La session y survit (vérifié), et ces milliers d'échecs montrent l'alerte de force brute |
+| CSP sans `'unsafe-eval'` : liste des messages vide, sans erreur affichée | Trouvé par un test fonctionnel (e-mail HTML + pièce jointe) ; `'unsafe-eval'` ajouté, risque accepté et daté |
+| Envoi SARIF refusé par Code Scanning : `SARIF URI scheme "http" did not match the checkout URI scheme "file"` (ZAP place l'URL testée comme emplacement) | `scripts/zap_sarif.py` : chaque URL devient un chemin fictif `dast/localhost_8080/…`, l'URL complète restant en tête du message de l'alerte |
+| Gitleaks : faux positif de la règle `roundcube-des-key` sur la commande `sed` du workflow (`…_DES_KEY=.*/…` lu comme une clé de 24 caractères) | Ligne réécrite (fonction `definir`). Le commit déjà poussé restait dans l'historique analysé : commit propre recréé sur la branche `phase-8-dast-zap`, ancienne branche supprimée (même méthode qu'en phase 7) |
+| Check « ZAP » de Code Scanning bloqué « en attente » sur la PR : le DAST analysait la tête de la branche, Code Scanning attendait le commit de fusion | Le DAST déploie le commit de fusion pour une PR (`github.sha`), comme `security.yml` |
+| Les exceptions Trivy apparaissaient « inutilisées » dans le profil DAST | Filtre : seules les exceptions des outils du profil sont évaluées |
+
+**Limites** : pas d'exploration AJAX ; DAST d'environ 15 minutes, et non un *full scan* ; check DAST non encore obligatoire sur `main` (il peut être ajouté à la protection une fois sa durée stabilisée).

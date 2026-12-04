@@ -16,6 +16,26 @@ http:
         # Roundcube utilise des iframes de même origine : SAMEORIGIN et non DENY.
         customFrameOptionsValue: SAMEORIGIN
         permissionsPolicy: "camera=(), microphone=(), geolocation=()"
+        # Politique de sécurité du contenu (phase 8, alerte ZAP 10038). Roundcube injecte
+        # sa configuration par des scripts et styles en ligne ('unsafe-inline') et exécute
+        # le code de ses réponses AJAX par eval() ('unsafe-eval' : sans lui, la liste des
+        # messages reste vide). Ces deux limites sont documentées (docs/rapport.md). Le reste est fermé : ressources de la même
+        # origine uniquement, pas de plugin, pas de <base> ni de formulaire vers ailleurs,
+        # pas d'intégration par un autre site. Les images distantes des e-mails ne sont
+        # pas chargées (anti-pistage) ; les pièces jointes passent par data: et blob:.
+        contentSecurityPolicy: >-
+          default-src 'self';
+          script-src 'self' 'unsafe-inline' 'unsafe-eval';
+          style-src 'self' 'unsafe-inline';
+          img-src 'self' data: blob:;
+          font-src 'self' data:;
+          connect-src 'self';
+          frame-src 'self' blob:;
+          media-src 'self' blob:;
+          object-src 'none';
+          base-uri 'self';
+          form-action 'self';
+          frame-ancestors 'self'
         customResponseHeaders:
           Server: ""            # masque la bannière du serveur
           X-Powered-By: ""      # masque la version de PHP
