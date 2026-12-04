@@ -1,0 +1,5 @@
+# DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION
+# Phase 9 : dépendance volontairement vulnérable, sur une branche de démonstration jamais fusionnée.
+# PyYAML 5.3.1 : CVE-2020-14343 (Critical, exécution de code au chargement d'un YAML), corrigée en 5.4.
+# Chaîne démontrée : push -> Trivy fs -> security gate (blocage) -> DefectDojo -> Grafana -> e-mail.
+pyyaml==5.3.1
