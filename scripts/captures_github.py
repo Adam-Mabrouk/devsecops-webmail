@@ -1,20 +1,25 @@
-"""Captures d'écran d'une exécution GitHub Actions (dépôt privé).
+"""Captures d'écran des pages GitHub du projet (Playwright).
 
-Le dépôt est privé : Playwright n'a pas de session GitHub et ne peut pas ouvrir les
-pages d'Actions. Ce script reconstitue donc localement les trois vues utiles, à partir
-des données RÉELLES de l'API GitHub (via `gh api`, déjà authentifié), puis les capture :
+Le dépôt est public depuis la phase 7 : les pages d'Actions et de pull request sont
+capturées telles qu'un visiteur NON CONNECTÉ les voit (vraies captures du site) :
 
-  13-github-actions-jobs.png      Résumé de l'exécution : jobs, statuts, durées, annotations
-  14-github-job-summary.png       Job Summary de la security gate (Markdown rendu par
-                                  l'API Markdown de GitHub, le même moteur que l'interface)
-  15-github-artefacts.png         Artefacts publiés (nom, taille, expiration, empreinte)
+  13-github-actions-main.png        Exécution de security.yml sur main : jobs, annotations
+  15-github-artefacts.png           Artefacts de cette exécution (section de la même page)
+  16-github-run-bloque.png          Exécution bloquée par la security gate (PR de démonstration)
+  17-github-pr-bloquee-checks.png   Onglet Checks de la PR de démonstration
+  18-github-pr-secret-detecte.png   PR de démonstration : secret signalé par code scanning
 
-Chaque image porte en pied de page la mention « reconstitution locale » et l'identifiant
-de l'exécution, pour qu'on ne la confonde pas avec une capture du site.
+GitHub ne montre le Job Summary qu'aux utilisateurs connectés. Pour ces deux vues, le
+script reconstitue la page à partir du résumé RÉEL produit par la gate (artefact
+« security-gate »), rendu par l'API Markdown de GitHub, avec la mention
+« reconstitution locale » en pied de page :
 
-Utilisation (depuis la racine du dépôt, venv des captures) :
-  .venv\\Scripts\\python scripts/captures_github.py                 # dernière exécution de « Sécurité »
-  .venv\\Scripts\\python scripts/captures_github.py --run 123456789
+  14-github-job-summary.png         Job Summary de l'exécution sur main
+  19-github-job-summary-bloque.png  Job Summary de l'exécution bloquée
+
+Utilisation (depuis la racine du dépôt, venv des captures, gh authentifié) :
+  .venv\Scripts\python scripts/captures_github.py --run-main <id> --run-bloque <id> --pr <numéro>
+  (sans option : dernière exécution push de main, dernière exécution en échec, PR liée)
 """
 
 from __future__ import annotations
@@ -106,9 +111,9 @@ def taille(octets: int) -> str:
 
 
 def page(contenu: str, run: dict) -> str:
-    pied = (f"Reconstitution locale à partir des données de l'API GitHub (<code>gh api</code>) — "
-            f"dépôt privé {html.escape(run['repository']['full_name'])}, exécution "
-            f"{run['id']} (#{run['run_number']}).")
+    pied = (f"Reconstitution locale : GitHub n'affiche le Job Summary qu'aux utilisateurs connectés. "
+            f"Contenu réel : résumé produit par la gate (artefact security-gate), rendu par l'API Markdown "
+            f"de GitHub — {html.escape(run['repository']['full_name'])}, exécution {run['id']} (#{run['run_number']}).")
     return (f"<!DOCTYPE html><html lang='fr'><head><meta charset='utf-8'><style>{CSS}</style></head>"
             f"<body><div class='page'>{contenu}</div><div class='pied'>{pied}</div></body></html>")
 
@@ -131,44 +136,6 @@ def entete(run: dict, jobs: list, artefacts: list) -> str:
     </div>"""
 
 
-def bloc_job(job: dict) -> str:
-    ic, couleur = ICONE.get(job["conclusion"], ICONE[None])
-    return (f"<div class='job'><span><span class='ic' style='color:{couleur}'>{ic}</span>"
-            f"{html.escape(job['name'])}</span><span class='d'>{duree(job['started_at'], job['completed_at'])}</span></div>")
-
-
-def vue_jobs(repo: str, run: dict, jobs: list, artefacts: list) -> str:
-    analyses = [j for j in jobs if not j["name"].startswith("Security gate")]
-    gate = [j for j in jobs if j["name"].startswith("Security gate")]
-    # Annotations regroupées par message (la même alerte revient dans chaque job d'analyse).
-    groupes: dict[tuple[str, str], list[str]] = {}
-    for j in jobs:
-        for a in gh_json("api", f"repos/{repo}/check-runs/{j['id']}/annotations"):
-            groupes.setdefault((a["annotation_level"], a["message"]), []).append(j["name"])
-    annotations = sorted(groupes.items(), key=lambda g: g[0][0] != "failure")
-    lignes_annot = "".join(
-        f"<div class='annot'><span class='titre' style='color:{'#cf222e' if niveau == 'failure' else '#9a6700'}'>"
-        f"{'✖' if niveau == 'failure' else '⚠'} {html.escape(message[:200])}</span>"
-        f"<div class='msg'>{len(noms)} occurrence(s), job(s) : {html.escape(', '.join(dict.fromkeys(noms)))}</div></div>"
-        for (niveau, message), noms in annotations) or "<div class='annot msg'>Aucune annotation.</div>"
-    etapes = "".join(
-        f"<tr><td>{html.escape(j['name'])}</td><td>{len(j['steps'])}</td>"
-        f"<td>{sum(1 for s in j['steps'] if s['conclusion'] == 'success')}</td>"
-        f"<td>{duree(j['started_at'], j['completed_at'])}</td>"
-        f"<td style='color:{ICONE.get(j['conclusion'], ICONE[None])[1]}'>{j['conclusion']}</td></tr>" for j in jobs)
-    contenu = entete(run, jobs, artefacts) + f"""
-    <div class='boite'><h2>security.yml — on: {html.escape(run['event'])}</h2>
-      <div class='graphe'>
-        <div class='colonne'>{''.join(bloc_job(j) for j in analyses)}</div>
-        <div class='fleche'>⟶</div>
-        <div class='colonne'>{''.join(bloc_job(j) for j in gate)}</div>
-      </div></div>
-    <div class='boite'><h2>Jobs</h2><table class='t'>
-      <tr><th>Job</th><th>Étapes</th><th>Réussies</th><th>Durée</th><th>Conclusion</th></tr>{etapes}</table></div>
-    <div class='boite'><h2>Annotations ({sum(len(n) for _, n in annotations)}, regroupées par message)</h2>{lignes_annot}</div>"""
-    return page(contenu, run)
-
-
 def vue_resume(repo: str, run: dict, jobs: list, artefacts: list) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["gh", "run", "download", str(run["id"]), "-n", "security-gate", "-D", tmp, "-R", repo],
@@ -184,56 +151,79 @@ def vue_resume(repo: str, run: dict, jobs: list, artefacts: list) -> str:
     return page(contenu, run)
 
 
-def vue_artefacts(repo: str, run: dict, jobs: list, artefacts: list) -> str:
-    lignes = "".join(
-        f"<tr><td><b>{html.escape(a['name'])}</b></td><td>{taille(a['size_in_bytes'])}</td>"
-        f"<td>{a['expires_at'][:10]}</td><td class='mono'>{html.escape((a.get('digest') or '')[:23])}…</td></tr>"
-        for a in sorted(artefacts, key=lambda a: a["name"]))
-    contenu = entete(run, jobs, artefacts) + f"""
-    <div class='boite'><h2>Artefacts — produits pendant l'exécution</h2><table class='t'>
-      <tr><th>Nom</th><th>Taille</th><th>Expire le</th><th>Empreinte</th></tr>{lignes}</table></div>"""
-    return page(contenu, run)
+
+def capturer_pages(repo: str, run_main: dict, run_bloque: dict | None, pr: int | None) -> None:
+    base = f"https://github.com/{repo}"
+    with sync_playwright() as pw:
+        navigateur = pw.chromium.launch()
+        onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
+
+        def ouvrir(url: str):
+            reponse = onglet.goto(url, wait_until="networkidle")
+            if reponse is None or reponse.status != 200:
+                sys.exit(f"Page inaccessible sans connexion ({reponse.status if reponse else '?'}) : {url}")
+            onglet.wait_for_timeout(1500)
+
+        def capture(nom: str, **options):
+            onglet.screenshot(path=str(SORTIE / nom), **options)
+            print("capture :", SORTIE / nom)
+
+        ouvrir(f"{base}/actions/runs/{run_main['id']}")
+        capture("13-github-actions-main.png", full_page=True)
+        # Section « Artifacts » de la même page : du titre à la dernière ligne du tableau.
+        titre = onglet.get_by_role("heading", name="Artifacts").bounding_box()
+        derniere = onglet.get_by_text("security-gate", exact=True).last.bounding_box()
+        capture("15-github-artefacts.png", full_page=True, clip={
+            "x": titre["x"] - 30, "y": titre["y"] - 30, "width": LARGEUR - titre["x"] + 6,
+            "height": derniere["y"] + derniere["height"] + 40 - titre["y"]})
+
+        if run_bloque:
+            ouvrir(f"{base}/actions/runs/{run_bloque['id']}")
+            capture("16-github-run-bloque.png", full_page=True)
+        if pr:
+            ouvrir(f"{base}/pull/{pr}/checks")
+            capture("17-github-pr-bloquee-checks.png", full_page=True)
+            ouvrir(f"{base}/pull/{pr}")
+            capture("18-github-pr-secret-detecte.png", full_page=True)
+        navigateur.close()
 
 
-def contenu_artefacts(repo: str, run: dict) -> str:
-    """Liste des fichiers de chaque artefact (téléchargés), ajoutée sous le tableau."""
-    with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run(["gh", "run", "download", str(run["id"]), "-D", tmp, "-R", repo], check=True, capture_output=True)
-        lignes = []
-        for d in sorted(Path(tmp).iterdir()):
-            fichiers = ", ".join(f"<code>{f.name}</code> ({taille(f.stat().st_size)})" for f in sorted(d.iterdir()))
-            lignes.append(f"<tr><td><b>{d.name}</b></td><td>{fichiers}</td></tr>")
-    return ("<div class='boite'><h2>Contenu des artefacts</h2><table class='t'><tr><th>Artefact</th>"
-            f"<th>Fichiers</th></tr>{''.join(lignes)}</table></div>")
+def capturer_resume(repo: str, run: dict, nom: str) -> None:
+    jobs = gh_json("api", f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]
+    artefacts = gh_json("api", f"repos/{repo}/actions/runs/{run['id']}/artifacts")["artifacts"]
+    document = vue_resume(repo, run, jobs, artefacts)
+    with sync_playwright() as pw:
+        navigateur = pw.chromium.launch()
+        onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
+        onglet.set_content(document, wait_until="load")
+        onglet.screenshot(path=str(SORTIE / nom), full_page=True)
+        navigateur.close()
+    print("capture (reconstitution) :", SORTIE / nom)
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--run", help="identifiant de l'exécution (défaut : dernière exécution du workflow security.yml)")
+    p.add_argument("--run-main", help="exécution de security.yml sur main (défaut : dernier push)")
+    p.add_argument("--run-bloque", help="exécution bloquée par la gate (défaut : dernier échec)")
+    p.add_argument("--pr", type=int, help="pull request de démonstration (défaut : celle de l'exécution bloquée)")
     a = p.parse_args()
     repo = depot()
-    run_id = a.run or gh_json("run", "list", "--workflow", "security.yml", "--limit", "1",
-                              "--json", "databaseId")[0]["databaseId"]
-    run = gh_json("api", f"repos/{repo}/actions/runs/{run_id}")
-    jobs = gh_json("api", f"repos/{repo}/actions/runs/{run_id}/jobs")["jobs"]
-    artefacts = gh_json("api", f"repos/{repo}/actions/runs/{run_id}/artifacts")["artifacts"]
 
-    vues = {
-        "13-github-actions-jobs.png": vue_jobs(repo, run, jobs, artefacts),
-        "14-github-job-summary.png": vue_resume(repo, run, jobs, artefacts),
-        "15-github-artefacts.png": vue_artefacts(repo, run, jobs, artefacts).replace(
-            "</div><div class='pied'>", contenu_artefacts(repo, run) + "</div><div class='pied'>"),
-    }
+    def run(identifiant):
+        return gh_json("api", f"repos/{repo}/actions/runs/{identifiant}")
+
+    id_main = a.run_main or gh_json("run", "list", "--workflow", "security.yml", "--branch", "main", "--event", "push",
+                                    "--limit", "1", "--json", "databaseId")[0]["databaseId"]
+    echecs = gh_json("run", "list", "--workflow", "security.yml", "--status", "failure", "--limit", "1", "--json", "databaseId")
+    id_bloque = a.run_bloque or (echecs[0]["databaseId"] if echecs else None)
+    run_main, run_bloque = run(id_main), run(id_bloque) if id_bloque else None
+    pr = a.pr or (run_bloque["pull_requests"][0]["number"] if run_bloque and run_bloque["pull_requests"] else None)
+
     SORTIE.mkdir(parents=True, exist_ok=True)
-    with sync_playwright() as pw:
-        navigateur = pw.chromium.launch()
-        onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
-        for nom, document in vues.items():
-            onglet.set_content(document, wait_until="load")
-            onglet.screenshot(path=str(SORTIE / nom), full_page=True)
-            print("capture :", SORTIE / nom)
-        navigateur.close()
-    print(f"Exécution {run_id} ({run['event']}, {run['conclusion']}) : {run['html_url']}")
+    capturer_pages(repo, run_main, run_bloque, pr)
+    capturer_resume(repo, run_main, "14-github-job-summary.png")
+    if run_bloque:
+        capturer_resume(repo, run_bloque, "19-github-job-summary-bloque.png")
     return 0
 
 

@@ -233,16 +233,9 @@ Sans ce durcissement, la gate aurait **bloqué** la pipeline : 6 High OpenSSL co
 
 Ces résultats justifient la politique : le SAST générique sur du code tiers produit surtout du bruit. Il reste utile en revue, mais seul le code du projet est bloquant.
 
-**Limite : onglet Security de GitHub.** Le dépôt est privé et le compte n'a pas GitHub Advanced Security : l'envoi SARIF est refusé (« Code scanning is not enabled for this repository »). L'étape est en `continue-on-error` : la pipeline reste verte et les SARIF sont disponibles en artefacts. Il suffirait de rendre le dépôt public, ou d'activer GitHub Code Security, pour que les résultats apparaissent dans l'onglet Security sans autre modification.
+**Limite levée en phase 7 : onglet Security de GitHub.** Tant que le dépôt était privé (sans GitHub Advanced Security), l'envoi SARIF était refusé (« Code scanning is not enabled for this repository »). L'étape était donc en `continue-on-error`, et les SARIF restaient disponibles en artefacts. Depuis le passage du dépôt en public (phase 7), l'envoi fonctionne et `continue-on-error` est retiré.
 
-![Exécution GitHub Actions](captures/13-github-actions-jobs.png)
-*Capture 13 — Exécution de `security.yml` : quatre analyses en parallèle, puis la security gate ; les annotations montrent le refus de l'envoi SARIF (dépôt privé sans GitHub Advanced Security). Reconstitution locale à partir de l'API GitHub (`scripts/captures_github.py`), le dépôt privé n'étant pas accessible au navigateur automatisé.*
-
-![Job Summary](captures/14-github-job-summary.png)
-*Capture 14 — Job Summary de la security gate : tableau par outil et par sévérité, décision règle par règle, détail des vulnérabilités prises en compte. Markdown réel produit par la gate, rendu par l'API Markdown de GitHub.*
-
-![Artefacts](captures/15-github-artefacts.png)
-*Capture 15 — Artefacts de l'exécution : un rapport JSON + SARIF par outil, et la décision de la gate (résumé, résultat JSON, métriques Prometheus).*
+Les captures GitHub de cette phase ont été remplacées en phase 7 par de vraies captures des pages publiques : captures 13 à 15, dans la section phase 7.
 
 **Difficultés** :
 
@@ -252,3 +245,154 @@ Ces résultats justifient la politique : le SAST générique sur du code tiers p
 | Semgrep refuse un `security-severity` numérique | Valeur entre guillemets (chaîne) |
 | Trivy fs local très lent (analyse de `.venv`) | Sans effet en CI (`.venv` non versionné) ; exclusion en local |
 | Gate bloquée en permanence par des CVE sans correctif | Comptées à part (non bloquantes, visibles) : la politique ne bloque que ce que l'équipe peut corriger |
+
+### Phase 7 — Politique de blocage et gestion des risques
+
+**Objectif** : rendre la politique **contraignante**, c'est-à-dire qu'aucune modification ne puisse atteindre `main` sans passer la security gate, et rendre **explicite et limitée dans le temps** chaque décision d'accepter un risque.
+
+#### Passage du dépôt en public
+
+Avant le changement de visibilité :
+
+- Gitleaks sur tout l'historique de toutes les branches (`--log-opts=--all`), avec la configuration du projet puis avec les seules règles par défaut : 0 fuite ;
+- aucune des valeurs réelles du `.env` local ne figure dans l'historique (la seule trouvée, `DEFECTDOJO_URL=http://localhost:8081`, n'est pas un secret) ;
+- aucun fichier sensible (`.env`, clés, `.pem`) n'a jamais été commité.
+
+Conséquence assumée : l'adresse e-mail de l'auteur des commits devient publique.
+
+Effet : GitHub Code Scanning est gratuit pour les dépôts publics. L'envoi SARIF fonctionne : **771 alertes** sur `main` (770 Trivy image, 1 Trivy fs avant la correction du Dockerfile). Le `continue-on-error` est retiré. L'étape est seulement sautée pour une PR venant d'un fork, à qui GitHub retire la permission d'écriture.
+
+#### Protection de `main` (API `branches/main/protection`)
+
+| Réglage | Valeur | Effet |
+|---|---|---|
+| `required_pull_request_reviews` | activé, 0 approbation | Pull request obligatoire. 0 approbation, car un développeur seul ne peut pas approuver sa propre PR ; en équipe : 1 ou plus |
+| `required_status_checks.checks` | « Security gate (politique de blocage) », app GitHub Actions (id 15368) | La gate doit être verte. Le check doit venir de GitHub Actions : un autre outil ne peut pas publier un faux statut vert |
+| `required_status_checks.strict` | `true` | Branche à jour avec `main` avant fusion : la gate a analysé exactement ce qui sera fusionné |
+| `enforce_admins` | `true` | La règle s'applique aussi au propriétaire du dépôt |
+| `allow_force_pushes` / `allow_deletions` | `false` | Historique de `main` non réécrivable, branche non supprimable |
+| `required_conversation_resolution` | `true` | Les commentaires de revue (dont ceux du bot de code scanning) doivent être résolus |
+
+Vérification : un `git push` direct sur `main` est refusé (`GH006: Protected branch update failed … Changes must be made through a pull request … Required status check "Security gate (politique de blocage)" is expected`).
+
+#### Matrice de décision
+
+| Sévérité | Décision par défaut | Exception possible ? | Durée maximale d'une exception |
+|---|---|---|---|
+| 🟥 **Critical** | **Bloquer** dès 1 | Oui, si aucun correctif n'existe, avec justification et responsable | **30 jours** |
+| 🟧 **High** | **Bloquer** au-delà de 3 | Oui, mêmes conditions | **90 jours** |
+| 🟨 **Medium** | **Avertir** (annotation, Job Summary) | Possible pour faire taire l'avertissement | 180 jours |
+| 🟦 **Low** / Unknown | **Accepter** (compté, sans action) | Inutile | 365 jours |
+| 🔑 **Secret** (Gitleaks) | **Bloquer**, toujours Critical | **Jamais** : un secret exposé se révoque et se retire de l'historique | — |
+| Code tiers (SAST sur Roundcube) | Informer | — | — |
+
+Règles de validité d'une exception (`security/exceptions.yml`, appliquées par `security_gate.py`) :
+
+- champs obligatoires : `ids` (CVE ou identifiant de règle), `justification`, `accepte_par` (la personne qui porte la décision), `date` et `expiration` ; filtres facultatifs `outils` et `composants` (paquet) ;
+- une exception **expirée**, **plus longue que la durée maximale** de la sévérité couverte, **incomplète** ou portant sur **Gitleaks** est refusée : le résultat redevient bloquant et une annotation d'erreur le signale ;
+- 14 jours avant l'échéance, une annotation d'avertissement apparaît ; une exception qui ne couvre plus rien est signalée « à retirer » ;
+- une exception ne cache rien : les résultats restent dans les rapports, dans l'onglet Security et dans le Job Summary (ligne « Risques acceptés ») ;
+- les CVE sans correctif ne sont plus exclues automatiquement, comme en phase 6. Chacune passe par une décision humaine tracée dans Git, donc relue en pull request ;
+- la pipeline tourne aussi **chaque lundi** (`schedule`) : une exception arrivée à échéance ou une nouvelle CVE bloquent sans attendre un commit.
+
+Contenu du registre (93 CVE Critical/High sans correctif, regroupées en 8 exceptions selon l'exposition réelle) :
+
+| Exception | CVE | Expiration | Exposition dans Roundcube |
+|---|---:|---|---|
+| `libxml2-critique` | 1 Critical | 2027-01-03 | Atteignable (analyse du HTML des e-mails), déni de service |
+| `libxml2` | 6 | 2027-03-04 | Atteignable, idem |
+| `imagemagick-libtiff` | 6 | 2027-03-04 | **Atteignable** (extension `imagick` : images jointes). Plan B à l'échéance : retirer `imagick` |
+| `expat` | 5 | 2027-03-04 | Peu atteignable, déni de service |
+| `curl` | 2 | 2027-03-04 | Non atteignable : pas de SFTP/SCP, pas d'appel sortant configuré |
+| `util-linux` | 4 | 2027-03-04 | Non exploitable : pas de capacités, aucun montage possible |
+| `gnupg` | 1 | 2027-03-04 | Non atteignable : plugin enigma désactivé |
+| `bibliotheques-systeme-inutilisees` | 9 | 2027-03-04 | Hors du chemin web (ncurses, perl, systemd, SQLite, aspell…) |
+
+Le cas « image exécutée en root » (`DS-0002`) n'a pas eu besoin d'exception : il a été **corrigé** (ci-dessous). Une exception sur un défaut corrigeable aurait contredit la matrice.
+
+Tests de la gate (rapports réels de `main`) :
+
+| Cas | Décision |
+|---|---|
+| Registre en vigueur, 2026-12-04 | ✅ autorisée : 93 risques acceptés, avertissement pour 194 Medium |
+| Même registre à la date du 2027-01-10 (`GATE_DATE`) | ❌ bloquée : `libxml2-critique` expirée, 1 Critical |
+| Exception Critical de 179 jours | ❌ bloquée : durée > 30 j |
+| Exception sur un secret Gitleaks | ❌ bloquée : outil sans exception possible |
+| Exception sans justification ni responsable | ❌ bloquée : exception invalide |
+
+#### Image sans root
+
+Le constat Trivy `DS-0002` est corrigé sans modifier Roundcube :
+
+- Apache écoute sur **8080** (un port inférieur à 1024 exigerait root) ; image en `USER 33:33` (`www-data`) ;
+- le script de démarrage de l'image officielle fonctionne sans root : tout ce qu'il écrit appartient déjà à `www-data`. Seul le dossier temporaire monté en volume est créé dans l'image avec le bon propriétaire ;
+- `docker-compose.app.yml` : `cap_drop: [ALL]` et `no-new-privileges:true` ;
+- Traefik (`traefik/dynamic.yml`) et la sonde blackbox visent désormais `roundcube:8080`.
+
+Vérifié dans la pile : tous les processus en `www-data`, `CapEff: 0000000000000000`, `NoNewPrivs: 1`. Connexion, envoi d'une pièce jointe (écriture dans le dossier temporaire) et envoi d'e-mail réussis ; 7/7 sondes UP. En CI, Trivy fs ne signale plus rien.
+
+Ce changement réduit l'impact d'une faille encore inconnue. Il rend aussi moins exploitables les CVE acceptées : une exploitation d'ImageMagick ou de libxml2 donnerait `www-data`, sans capacité et sans moyen de redevenir root.
+
+#### Démonstration du blocage (PR #3)
+
+| Étape | Résultat |
+|---|---|
+| Branche `test-blocage` depuis `main` : `demo/secret-factice.env`, marqué `DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION`, contenant une clé `ROUNDCUBEMAIL_DES_KEY` factice de 24 caractères commençant par `DEMO` (jamais utilisée ; volontairement non recopiée ici, sinon Gitleaks bloquerait aussi cette documentation) | Push, PR #3 vers `main` |
+| Gitleaks (règle `roundcube-des-key`) | 1 secret, Critical |
+| Code scanning (SARIF Gitleaks) | Le bot `github-advanced-security` commente la ligne du secret dans la PR |
+| Security gate | ❌ « 1 vulnérabilité(s) critical (règle : ≤ 0) », code de sortie 1 |
+| Protection de `main` | `mergeStateStatus: BLOCKED` : bouton de fusion désactivé |
+| Fin | PR fermée sans fusion, branche `test-blocage` supprimée |
+
+Le secret factice reste visible dans l'historique de la PR fermée : c'est sans conséquence pour une valeur factice. C'est d'ailleurs ce qui rendrait obligatoire la révocation d'un vrai secret.
+
+#### Fusions
+
+- **PR #1** (phase 6) : fusionnée dès que son check a été vert sous la nouvelle protection, et non à la fin comme prévu au départ. L'onglet Security n'affiche les alertes de la branche par défaut qu'une fois `main` analysée, et la suite devait partir de `main`.
+- **PR #2** (code de la phase 7) : verte, puis fusionnée avant la démonstration, pour que celle-ci ne soit bloquée **que** par le secret.
+- **PR #4** : cette documentation.
+
+#### Captures
+
+Vraies captures Playwright des pages publiques, telles qu'un visiteur **non connecté** les voit (`scripts/captures_github.py`) :
+
+![Exécution sur main](captures/13-github-actions-main.png)
+*Capture 13 — Exécution de `security.yml` sur `main` après la fusion de la PR #2 : 5 jobs verts, annotation d'avertissement de la gate (194 Medium), 5 artefacts.*
+
+![Artefacts](captures/15-github-artefacts.png)
+*Capture 15 — Artefacts de l'exécution : un rapport JSON + SARIF par outil, et la décision de la gate.*
+
+![Exécution bloquée](captures/16-github-run-bloque.png)
+*Capture 16 — Exécution de la PR #3 : les analyses passent, la security gate échoue ; annotations « 1 vulnérabilité(s) critical (règle : ≤ 0) ».*
+
+![Checks de la PR bloquée](captures/17-github-pr-bloquee-checks.png)
+*Capture 17 — Onglet Checks de la PR #3 : « Security gate (politique de blocage) » en échec.*
+
+![Secret signalé dans la PR](captures/18-github-pr-secret-detecte.png)
+*Capture 18 — PR #3 : le résultat SARIF de Gitleaks est publié par code scanning, directement sur la ligne du secret factice.*
+
+GitHub n'affiche le Job Summary qu'aux utilisateurs connectés. Ces deux vues sont donc **reconstituées** à partir du résumé réel produit par la gate (artefact `security-gate`), rendu par l'API Markdown de GitHub, et marquées comme telles :
+
+![Job Summary sur main](captures/14-github-job-summary.png)
+*Capture 14 — Job Summary sur `main` : autorisée, 93 risques acceptés avec leur responsable et leur échéance, avertissement Medium (reconstitution).*
+
+![Job Summary bloqué](captures/19-github-job-summary-bloque.png)
+*Capture 19 — Job Summary de la PR #3 : bloquée par le secret Gitleaks (Critical), les exceptions restant actives (reconstitution).*
+
+Captures à prendre avec un compte connecté (pages réservées au propriétaire ou aux utilisateurs connectés) :
+
+| Fichier prévu | Page |
+|---|---|
+| `20-github-security-code-scanning.png` | Onglet *Security* → *Code scanning* (alertes de `main`) |
+| `21-github-pr-fusion-bloquee.png` | Bloc de fusion d'une PR bloquée (« Merging is blocked ») |
+| `22-github-protection-main.png` | *Settings* → *Branches* → règle de `main` |
+| `14-…` et `19-…` (remplacement) | Job Summary réel des exécutions 13 et 16 |
+
+**Difficultés** :
+
+| Problème | Correction |
+|---|---|
+| Après le passage d'Apache sur 8080, Traefik répondait 503 | `watch: true` ne détecte pas la modification d'un fichier monté depuis Windows : `docker compose restart traefik` après un changement de `dynamic.yml` |
+| Le volume `roundcube-temp` devait rester accessible en écriture sans root | Dossier créé dans l'image et attribué à `www-data` (un volume neuf hérite du propriétaire) |
+| Job Summary, onglet Security et bloc de fusion invisibles sans connexion | Vraies captures pour les pages publiques ; reconstitution marquée pour le Job Summary ; liste des captures à prendre soi-même |
+| Avertissement Medium permanent (194 CVE Medium sans correctif) | Conservé volontairement : la matrice dit « avertir ». Le faire taire demanderait une exception par CVE, ce qui diluerait le registre |
