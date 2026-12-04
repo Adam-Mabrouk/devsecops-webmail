@@ -1,0 +1,98 @@
+{{/*
+  Modèles des e-mails d'alerte (Alertmanager, syntaxe Go template).
+  Annotations attendues sur chaque règle : titre, resume, description, dashboard.
+  Les heures sont en UTC (heure du conteneur).
+*/}}
+
+{{/* ---------------------------------------------------------------- Objet */}}
+{{ define "mail.objet" -}}
+{{- if eq .Status "firing" -}}
+[ALERTE {{ .CommonLabels.severity | toUpper }}] {{ (index .Alerts 0).Annotations.titre }}
+{{- else -}}
+[RÉSOLU] {{ (index .Alerts 0).Annotations.titre }}
+{{- end -}}
+{{- with .CommonLabels.service }} — {{ . }}{{ end -}}
+{{- with .CommonLabels.container_label_com_docker_compose_service }} — {{ . }}{{ end -}}
+{{- with .CommonLabels.client_ip }} — {{ . }}{{ end -}}
+{{- end }}
+
+{{/* --------------------------------------------------- Service d'une alerte */}}
+{{ define "mail.service" -}}
+{{- if .Labels.service }}{{ .Labels.service }}{{ else if .Labels.container_label_com_docker_compose_service }}{{ .Labels.container_label_com_docker_compose_service }}{{ else }}—{{ end -}}
+{{- end }}
+
+{{/* ----------------------------------------------------------- Version texte */}}
+{{ define "mail.texte" -}}
+{{ if eq .Status "firing" }}ALERTE EN COURS{{ else }}ALERTE RÉSOLUE{{ end }} — {{ (index .Alerts 0).Annotations.titre }}
+
+{{ range .Alerts.Firing -}}
+Résumé      : {{ .Annotations.resume }}
+Sévérité    : {{ .Labels.severity }}
+Service     : {{ template "mail.service" . }}
+Domaine     : {{ .Labels.domaine }}
+Début       : {{ .StartsAt.Format "02/01/2006 15:04:05" }} UTC
+Description : {{ .Annotations.description }}
+Tableau de bord : {{ .Annotations.dashboard }}
+Source      : {{ .GeneratorURL }}
+
+{{ end -}}
+{{ range .Alerts.Resolved -}}
+Résolu      : {{ .Annotations.resume }}
+Sévérité    : {{ .Labels.severity }}
+Service     : {{ template "mail.service" . }}
+Début       : {{ .StartsAt.Format "02/01/2006 15:04:05" }} UTC
+Fin         : {{ .EndsAt.Format "02/01/2006 15:04:05" }} UTC (durée : {{ .EndsAt.Sub .StartsAt }})
+Tableau de bord : {{ .Annotations.dashboard }}
+
+{{ end -}}
+Alertmanager : {{ .ExternalURL }}
+{{- end }}
+
+{{/* ------------------------------------------------------------ Version HTML */}}
+{{ define "mail.couleur" -}}
+{{- if eq .Status "resolved" }}#2e7d32{{ else if eq .Labels.severity "critical" }}#c62828{{ else }}#ef6c00{{ end -}}
+{{- end }}
+
+{{ define "mail.carte" -}}
+<table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #ddd;border-left:6px solid {{ template "mail.couleur" . }};margin:0 0 16px 0;font-family:Arial,Helvetica,sans-serif;font-size:14px;">
+  <tr><td style="padding:12px 16px;">
+    <div style="font-size:16px;font-weight:bold;margin-bottom:8px;">{{ .Annotations.resume }}</div>
+    <table cellpadding="4" cellspacing="0" style="font-size:14px;">
+      <tr><td style="color:#666;">Sévérité</td><td><span style="background:{{ template "mail.couleur" . }};color:#fff;padding:2px 8px;border-radius:3px;font-weight:bold;">{{ if eq .Status "resolved" }}RÉSOLUE{{ else }}{{ .Labels.severity | toUpper }}{{ end }}</span>{{ if eq .Status "resolved" }} (était {{ .Labels.severity }}){{ end }}</td></tr>
+      <tr><td style="color:#666;">Service</td><td><b>{{ template "mail.service" . }}</b></td></tr>
+      <tr><td style="color:#666;">Domaine</td><td>{{ .Labels.domaine }}</td></tr>
+      <tr><td style="color:#666;">Début</td><td>{{ .StartsAt.Format "02/01/2006 15:04:05" }} UTC</td></tr>
+      {{ if eq .Status "resolved" }}<tr><td style="color:#666;">Fin</td><td>{{ .EndsAt.Format "02/01/2006 15:04:05" }} UTC (durée : {{ .EndsAt.Sub .StartsAt }})</td></tr>{{ end }}
+    </table>
+    {{ if eq .Status "firing" }}<p style="margin:10px 0;">{{ .Annotations.description }}</p>{{ end }}
+    <p style="margin:10px 0 0 0;">
+      <a href="{{ .Annotations.dashboard }}" style="background:#1f60c4;color:#fff;padding:6px 12px;text-decoration:none;border-radius:3px;">Ouvrir le tableau de bord Grafana</a>
+      &nbsp;<a href="{{ .GeneratorURL }}" style="color:#1f60c4;">Règle dans Prometheus</a>
+    </p>
+  </td></tr>
+</table>
+{{- end }}
+
+{{ define "mail.html" -}}
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><title>{{ template "mail.objet" . }}</title></head>
+<body style="margin:0;padding:16px;background:#f5f5f5;font-family:Arial,Helvetica,sans-serif;color:#222;">
+<table width="100%" cellpadding="0" cellspacing="0" style="max-width:720px;background:#fff;">
+  <tr><td style="background:{{ if eq .Status "firing" }}{{ if eq .CommonLabels.severity "critical" }}#c62828{{ else }}#ef6c00{{ end }}{{ else }}#2e7d32{{ end }};color:#fff;padding:16px;">
+    <div style="font-size:12px;opacity:.85;">DevSecOps Webmail — Alertmanager</div>
+    <div style="font-size:20px;font-weight:bold;">
+      {{ if eq .Status "firing" }}Alerte en cours : {{ else }}Alerte résolue : {{ end }}{{ (index .Alerts 0).Annotations.titre }}
+    </div>
+    <div style="font-size:13px;">
+      {{ if eq .Status "firing" }}{{ .Alerts.Firing | len }} alerte(s) active(s){{ else }}Tout est rentré dans l'ordre{{ end }}
+    </div>
+  </td></tr>
+  <tr><td style="padding:16px;">
+    {{ range .Alerts.Firing }}{{ template "mail.carte" . }}{{ end }}
+    {{ range .Alerts.Resolved }}{{ template "mail.carte" . }}{{ end }}
+    <p style="font-size:12px;color:#888;">Envoyé par <a href="{{ .ExternalURL }}" style="color:#888;">Alertmanager</a>.
+    Heures en UTC. Ce message est généré automatiquement.</p>
+  </td></tr>
+</table>
+</body></html>
+{{- end }}

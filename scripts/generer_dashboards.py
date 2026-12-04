@@ -174,6 +174,46 @@ class Tableau:
         p.pop("datasource")
         return p
 
+    def alertes_actives(self, h=6):
+        """Alertes Prometheus en cours (ALERTS), avec leur sévérité : même panneau dans les trois tableaux."""
+        cache = {k: True for k in ("Time", "__name__", "Value", "job", "instance", "id",
+                                   "container_label_com_docker_compose_project")}
+        noms = {"alertstate": "État", "alertname": "Alerte", "severity": "Sévérité", "domaine": "Domaine",
+                "service": "Service", "container_label_com_docker_compose_service": "Conteneur",
+                "cible": "Sonde", "client_ip": "Adresse IP", "tool": "Outil"}
+        ordre = {nom: i for i, nom in enumerate(["alertstate", "severity", "alertname", "domaine", "service",
+                                                 "container_label_com_docker_compose_service", "cible",
+                                                 "client_ip", "tool"])}
+        cible_ = cible('sort_desc(ALERTS{alertstate=~"firing|pending"})', instant=True)
+        cible_["format"] = "table"
+        etat = [{"type": "value", "options": {
+            "firing": {"text": "En cours", "color": "red", "index": 0},
+            "pending": {"text": "En attente (délai « for »)", "color": "yellow", "index": 1}}}]
+        severite = [{"type": "value", "options": {
+            "critical": {"text": "CRITICAL", "color": "dark-red", "index": 0},
+            "warning": {"text": "WARNING", "color": "orange", "index": 1}}}]
+        cellule = {"type": "color-background", "mode": "basic"}
+        surcharges = [
+            # Cellules vides (label absent pour cette alerte) : un tiret, et non le texte « aucune alerte ».
+            {"matcher": {"id": "byType", "options": "string"}, "properties": [{"id": "noValue", "value": "—"}]},
+            {"matcher": {"id": "byName", "options": "État"},
+             "properties": [{"id": "mappings", "value": etat}, {"id": "custom.cellOptions", "value": cellule},
+                            {"id": "custom.width", "value": 210}]},
+            {"matcher": {"id": "byName", "options": "Sévérité"},
+             "properties": [{"id": "mappings", "value": severite}, {"id": "custom.cellOptions", "value": cellule},
+                            {"id": "custom.width", "value": 110}]},
+        ]
+        p = self._panneau("table", "Alertes actives", 24, h, [cible_],
+                          "Alertes Prometheus en cours ou en attente (délai « for » pas encore écoulé). "
+                          "Les notifications partent par e-mail vers alertes@webmail.local via Alertmanager "
+                          "(http://127.0.0.1:9093).",
+                          defauts={"noValue": "Aucune alerte active", "custom": {"align": "left"}},
+                          options={"showHeader": True, "cellHeight": "sm", "footer": {"show": False}},
+                          surcharges=surcharges,
+                          transformations=[{"id": "organize", "options": {
+                              "excludeByName": cache, "renameByName": noms, "indexByName": ordre}}])
+        return p
+
     # ---- variables
     def variable_requete(self, nom, libelle, requete):
         self.variables.append({
@@ -210,6 +250,8 @@ def infrastructure() -> Tableau:
     t.variable_requete("service", "Service", f"label_values(container_memory_working_set_bytes, {SVC})")
     sel = f'{SVC}=~"$service", {SVC}!=""'
 
+    t.ligne("Alertes")
+    t.alertes_actives()
     t.ligne("État des services")
     t.stat("Cibles Prometheus", 14, 6, [cible("min by (job) (up)", "{{job}}")],
            description="1 = la cible répond à Prometheus. Les jobs blackbox-* sondent les services listés à droite.",
@@ -302,6 +344,8 @@ def application() -> Tableau:
         return f'loki_process_custom_roundcube_logins_total{{service="roundcube", result="{resultat}"}}'
 
 
+    t.ligne("Alertes")
+    t.alertes_actives()
     t.ligne("Vue d'ensemble")
     t.stat("Requêtes / s", 4, 5, [cible(total)], "reqps", couleur="value", decimales=2, sparkline=True,
            seuils_=((None, "blue"),))
@@ -392,6 +436,8 @@ def securite() -> Tableau:
                 "en production (connexions échouées, requêtes rejetées).")
     echecs = '{service="roundcube", event="login", result="failure"}'
 
+    t.ligne("Alertes")
+    t.alertes_actives()
     t.ligne("Vulnérabilités (chaîne CI/CD, phases 6 à 9)")
     t.texte("À propos", 24, 3,
             "Les panneaux de cette section seront alimentés à partir des phases 6 à 9 : rapports Semgrep, Trivy, "
@@ -439,6 +485,12 @@ def securite() -> Tableau:
                    [cible(f"sort_desc(sum by (user) (count_over_time({echecs} [$__range])))", "{{user}}",
                           ds=LOKI, instant=True)],
                    seuils_=((None, "orange"), (10, "red")), ds=LOKI, par_ligne=True, sans_valeur="Aucun échec sur la période")
+    p = t.courbe("Connexions échouées sur 5 min glissantes, par IP (seuil d'alerte : 10)", 24, 7,
+                 [cible("roundcube:connexions_echouees_5m:par_ip", "{{client_ip}}")], "short", min_=0,
+                 description="Série calculée par le ruler de Loki et écrite dans Prometheus ; "
+                             "l'alerte ForceBruteConnexion se déclenche au-delà de 10.")
+    p["fieldConfig"]["defaults"]["custom"]["thresholdsStyle"] = {"mode": "line+area"}
+    p["fieldConfig"]["defaults"]["thresholds"] = seuils((None, "transparent"), (10, "red"))
     t.journaux("Détail des connexions échouées", 24, 8, echecs)
 
     t.ligne("Requêtes rejetées (Traefik)")

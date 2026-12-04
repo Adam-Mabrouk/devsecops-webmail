@@ -114,3 +114,54 @@ Problèmes rencontrés et corrigés :
 | « Pas encore de données » sur fond vert ou rouge | Couleur de base des seuils appliquée en l'absence de valeur | Base transparente, couleurs à partir de 0 |
 | Noms des sondes illisibles (URL) | Le nom de la sonde était l'URL | Label `cible` dans `prometheus.yml` et taille de texte fixe |
 | Taux de 4xx gonflé par le script | Déconnexion par GET sans jeton CSRF (403) et appels AJAX interrompus (499) | Clic sur le lien de déconnexion ; attente de fin des appels réseau |
+
+## Phase 5 — Alerting
+
+### Validation des règles
+
+- `promtool check config` : 8 règles chargées. `amtool check-config` : route, inhibition, récepteur et modèle valides.
+- `promtool test rules` : tous les cas passent : sonde, force brute (seuil par IP), CPU, conteneur arrêté, mise en veille de l'hôte sans fausse alerte, vulnérabilité critique.
+- Ruler Loki : la règle `roundcube:connexions_echouees_5m:par_ip` est évaluée toutes les 30 s et la série arrive dans Prometheus.
+
+### Démonstration des trois alertes (`python scripts/demo_alertes.py tout --captures --vider-boite`)
+
+Horaires du dernier passage complet (heure locale) :
+
+| Scénario | Action | Alerte dans Prometheus | E-mail d'alerte | E-mail de résolution |
+|---|---|---|---|---|
+| Force brute | 15 connexions échouées depuis 172.30.0.1 (13:31:28 → 13:31:46) | `ForceBruteConnexion` firing à 13:32:36 | 13:32:46 « [ALERTE CRITICAL] Force brute sur le webmail — roundcube — 172.30.0.1 » | 13:37 « [RÉSOLU] … », quand la fenêtre de 5 min se vide |
+| CPU | Boucle infinie dans roundcube à partir de 13:31:46 (6 min) | `CpuConteneurEleve` firing à 13:35:32 (rate sur 2 min + `for: 2m`) | 13:36:02 « [ALERTE WARNING] CPU élevé sur un conteneur — roundcube » | 13:39 « [RÉSOLU] … » |
+| Arrêt | `docker compose stop roundcube` à 13:39:05 | `WebmailIndisponible` firing à 13:40:46 | 13:40:47 « [ALERTE CRITICAL] Webmail indisponible — webmail » et « [ALERTE CRITICAL] Conteneur arrêté — roundcube » | Redémarrage à 13:41:35 → 13:42:49 « [RÉSOLU] » pour les deux |
+
+Résultat : 8 e-mails dans la boîte `alertes@webmail.local`, soit une alerte et une résolution pour chacune des 4 alertes. Pendant l'arrêt, le taux de 5xx monte (Traefik répond 502), mais aucun e-mail « 5xx » n'est envoyé : l'alerte est inhibée par `WebmailIndisponible`.
+
+### Captures
+
+**Prometheus — page Alerts** (force brute et CPU en cours)
+
+![Prometheus Alerts](captures/08-prometheus-alertes.png)
+
+**Alertmanager** (groupes et annotations)
+
+![Alertmanager](captures/09-alertmanager.png)
+
+**Panneau « Alertes actives »** (tableau de bord Sécurité)
+
+![Alertes actives](captures/10-dashboard-securite-alertes.png)
+
+**E-mail d'alerte dans Roundcube** (boîte `alertes@webmail.local`)
+
+![E-mail d'alerte](captures/11-mail-alerte.png)
+
+**E-mail de résolution**
+
+![E-mail de résolution](captures/12-mail-resolution.png)
+
+Problèmes rencontrés et corrigés :
+
+| Problème | Cause | Correction |
+|---|---|---|
+| Alerte CPU restée 3 min « en attente » au lieu de 2 | `rate[1m]` sur 4 échantillons cAdvisor : un échantillon manquant remettait le délai `for` à zéro | Fenêtre de 2 min ; boucle CPU de la démo portée à 6 min |
+| 15 alertes « Conteneur arrêté » d'un coup, puis résolues une minute plus tard | Mise en veille de l'hôte : la VM Docker suspendue laisse toutes les valeurs `container_last_seen` en retard sur `time()` | Comparaison avec le conteneur vu le plus récemment, et non avec l'horloge ; test unitaire « mise en veille » |
+| E-mail de résolution reçu des heures après | Minuteries d'Alertmanager figées pendant la veille de la machine | Le script de démo empêche la mise en veille (`SetThreadExecutionState`) |
+| Premier relevé de la force brute à « 1 » au lieu de 15 | Délai d'ingestion des logs (Alloy → Loki) d'environ 30 s | Aucune : l'évaluation suivante (30 s plus tard) voit les 15 échecs |

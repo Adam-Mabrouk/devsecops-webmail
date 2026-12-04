@@ -120,3 +120,27 @@ Choix de mise en œuvre :
 - **Dashboards as code** : les JSON sont générés par `scripts/generer_dashboards.py` et versionnés. Toute modification passe par Git, donc par la revue et par la pipeline, comme le reste du code.
 - **Les logs deviennent des métriques** : Alloy transforme les lignes de connexion Roundcube en compteur Prometheus (pour les alertes, phase 5) et en flux Loki indexés (pour l'analyse par IP et par compte). L'IP réelle vient de `X-Forwarded-For`, posé par Traefik : la confiance repose sur le reverse proxy, qui écrase cet en-tête s'il est envoyé par le client.
 - **Contrat de métriques** : les panneaux de vulnérabilités sont définis **avant** leurs sources (`security_findings`, `security_pipeline_status`). Les phases 6 à 9 n'auront qu'à produire ces métriques, sans toucher aux tableaux de bord.
+
+### Alerting (phase 5)
+
+```mermaid
+flowchart LR
+  subgraph Sources
+    BB[blackbox_exporter] --> P
+    CA[cAdvisor] --> P
+    TR[Traefik] --> P
+    AL[Alloy] -->|logs| L[Loki]
+    L -->|règle d'enregistrement<br/>remote write| P
+  end
+  P[Prometheus<br/>8 règles d'alerte] --> AM[Alertmanager<br/>regroupement, inhibition]
+  AM -->|SMTP| GM[GreenMail<br/>alertes@webmail.local]
+  GM -->|IMAP| RC[Roundcube]
+  P --> G[Grafana<br/>panneau « Alertes actives »]
+```
+
+- **Un seul point de décision** : toutes les alertes sont des règles Prometheus, y compris la force brute. Celle-ci est d'abord calculée dans Loki par une règle d'enregistrement (connexions échouées sur 5 min, par IP), puis écrite dans Prometheus. Une seule page (Prometheus → Alerts) et une seule série `ALERTS` montrent donc tout, et le panneau Grafana « Alertes actives » n'a qu'une requête.
+- **Sévérités** : `critical` pour ce qui touche directement les utilisateurs ou la sécurité (webmail indisponible, conteneur arrêté, 5xx > 5 %, force brute, vulnérabilité critique) ; `warning` pour ce qui annonce un problème (CPU, mémoire, latence). Les alertes critiques partent après 10 s de regroupement, les warnings après 30 s.
+- **Inhibition** : quand le webmail est indisponible, les alertes de symptôme (5xx, latence) sont retenues. On reçoit la cause, sans les conséquences.
+- **Notification « dans la plateforme »** : les e-mails passent par le serveur mail de l'application elle-même (GreenMail) et se lisent dans Roundcube. La démonstration n'a besoin d'aucun service externe. Un webhook Discord ou Slack peut s'ajouter comme second récepteur.
+- **Limite connue** : si Roundcube ou GreenMail tombe, la boîte d'alertes devient illisible tant que la panne dure. Les e-mails restent toutefois en file chez Alertmanager, et l'alerte reste visible dans Prometheus, Alertmanager et Grafana. En production, on ajouterait un canal hors plateforme (webhook, SMS).
+- **Limites mémoire** : chaque conteneur a désormais un `mem_limit`. Cela protège l'hôte, et c'est la référence de l'alerte « mémoire > 85 % ».

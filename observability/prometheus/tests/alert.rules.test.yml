@@ -1,0 +1,133 @@
+# Tests unitaires des règles d'alerte (promtool test rules).
+#   docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/etc/prometheus" \
+#     prom/prometheus:v3.16.0 test rules /etc/prometheus/tests/alert.rules.test.yml
+rule_files:
+  - ../alert.rules.yml
+evaluation_interval: 15s
+
+tests:
+  # Webmail : la sonde échoue 1 min 30 -> alerte critique (seuil « for: 1m »).
+  - interval: 15s
+    input_series:
+      - series: 'probe_success{job="blackbox-http", cible="Webmail (via Traefik)", instance="http://traefik:80/"}'
+        values: "1 1 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: WebmailIndisponible
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WebmailIndisponible
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: webmail, job: blackbox-http,
+                         cible: "Webmail (via Traefik)", instance: "http://traefik:80/"}
+            exp_annotations:
+              titre: Webmail indisponible
+              resume: "La sonde HTTP « Webmail (via Traefik) » échoue depuis plus d'une minute."
+              description: >-
+                Le parcours utilisateur (http://localhost:8080 via Traefik) ne répond plus en 2xx.
+                Vérifier l'état des conteneurs traefik et roundcube (docker compose -f docker-compose.app.yml ps).
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+
+  # Force brute : 9 échecs -> rien ; 15 échecs -> alerte critique pour cette IP seulement.
+  - interval: 30s
+    input_series:
+      - series: 'roundcube:connexions_echouees_5m:par_ip{client_ip="203.0.113.7"}'
+        values: "3 9 15 15"
+      - series: 'roundcube:connexions_echouees_5m:par_ip{client_ip="198.51.100.2"}'
+        values: "1 2 2 2"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: ForceBruteConnexion
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ForceBruteConnexion
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: securite, service: roundcube, client_ip: "203.0.113.7"}
+            exp_annotations:
+              titre: Force brute sur le webmail
+              resume: "15 connexions échouées en 5 minutes depuis l'adresse 203.0.113.7 (seuil : 10)."
+              description: >-
+                Tentatives répétées de connexion depuis une même adresse IP. Identifier les comptes visés
+                (tableau de bord Sécurité) et bloquer l'adresse sur Traefik si l'attaque continue.
+              dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+  # CPU : un cœur occupé à 100 % pendant plus de 2 minutes -> warning ; 50 % -> rien.
+  - interval: 15s
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{container_label_com_docker_compose_service="roundcube", id="/docker/a"}'
+        values: "0+15x20"     # +15 s de CPU toutes les 15 s = 100 % d'un cœur
+      - series: 'container_cpu_usage_seconds_total{container_label_com_docker_compose_service="db", id="/docker/b"}'
+        values: "0+7.5x20"    # 50 %
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CpuConteneurEleve
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: infrastructure, container_label_com_docker_compose_service: roundcube}
+            exp_annotations:
+              titre: CPU élevé sur un conteneur
+              resume: "Le conteneur « roundcube » utilise 100 % d'un cœur depuis plus de 2 minutes."
+              description: Charge anormale ou boucle infinie. Comparer avec le trafic HTTP et les logs du conteneur.
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+  # Conteneur arrêté : roundcube n'est plus exporté par cAdvisor après 45 s -> alerte ;
+  # traefik continue d'être vu -> rien.
+  - interval: 15s
+    input_series:
+      - series: 'up{job="cadvisor"}'
+        values: "1+0x20"
+      - series: 'container_last_seen{container_label_com_docker_compose_project="webmail-app", container_label_com_docker_compose_service="traefik"}'
+        values: "0+15x20"
+      - series: 'container_last_seen{container_label_com_docker_compose_project="webmail-app", container_label_com_docker_compose_service="roundcube"}'
+        values: "0+15x3 _x17"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ConteneurArrete
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ConteneurArrete
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: infrastructure,
+                         container_label_com_docker_compose_project: webmail-app,
+                         container_label_com_docker_compose_service: roundcube}
+            exp_annotations:
+              titre: Conteneur arrêté
+              resume: >-
+                Le conteneur « roundcube » (webmail-app) n'est plus vu depuis 2m 15s.
+              description: >-
+                Le conteneur s'est arrêté ou a planté. Consulter ses logs dans Grafana (Explore, Loki)
+                puis le redémarrer (docker compose ... up -d).
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+  # Mise en veille de l'hôte : cAdvisor n'a plus rien vu depuis 3 min pour TOUS les conteneurs
+  # (VM suspendue) -> aucune fausse alerte.
+  - interval: 15s
+    input_series:
+      - series: 'up{job="cadvisor"}'
+        values: "1+0x20"
+      - series: 'container_last_seen{container_label_com_docker_compose_project="webmail-app", container_label_com_docker_compose_service="traefik"}'
+        values: "0+15x3 _x17"
+      - series: 'container_last_seen{container_label_com_docker_compose_project="webmail-app", container_label_com_docker_compose_service="roundcube"}'
+        values: "0+15x3 _x17"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ConteneurArrete
+        exp_alerts: []
+
+  # Vulnérabilité critique (phase 6) : aucune alerte tant que le compteur est à 0.
+  - interval: 1m
+    input_series:
+      - series: 'security_findings{severity="critical", tool="trivy"}'
+        values: "0 0 2 2"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: VulnerabiliteCritique
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: VulnerabiliteCritique
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: securite, service: chaine-ci-cd, tool: trivy}
+            exp_annotations:
+              titre: Vulnérabilité critique détectée
+              resume: "2 vulnérabilité(s) critique(s) détectée(s) par trivy."
+              description: La politique de blocage refuse le déploiement tant qu'elle n'est pas corrigée. Voir le détail dans DefectDojo.
+              dashboard: http://127.0.0.1:3000/d/dsw-securite

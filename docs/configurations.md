@@ -199,3 +199,71 @@ Un nouvel étage `stage.match` dans `observability/alloy/config.alloy` traite le
 - **Prometheus** : chaque sonde blackbox porte un label `cible` lisible (« Webmail (via Traefik) », « SMTP (GreenMail) », « PostgreSQL »…), utilisé par les tableaux de bord et, en phase 5, par les alertes.
 - **cAdvisor** : les métriques `diskIO` sont réactivées (`container_fs_reads_bytes_total`, `container_fs_writes_bytes_total`) pour le panneau « disque par conteneur ». `disk` (taille des systèmes de fichiers) reste désactivé : coûteux et peu fiable sous Docker Desktop.
 - **`scripts/captures.py`** : chaque parcours de trafic commence par une connexion échouée (comptes `admin`, `root`, `postmaster`, `test` à tour de rôle). La déconnexion se fait par un clic sur le lien, qui porte le jeton CSRF (un GET sans jeton était refusé en 403). Trois captures de tableaux de bord sont ajoutées, en mode kiosque, sur 1600 px de large et toute la hauteur du contenu.
+
+## Phase 5 — Alerting
+
+### Règles d'alerte
+
+| Alerte | Sévérité | Condition | Source |
+|---|---|---|---|
+| `WebmailIndisponible` | critical | Sonde HTTP « Webmail (via Traefik) » en échec depuis plus d'1 min | blackbox_exporter |
+| `ConteneurArrete` | critical | Conteneur (label compose) vu par cAdvisor plus de 60 s avant le conteneur vu le plus récemment | cAdvisor |
+| `CpuConteneurEleve` | warning | CPU > 80 % d'un cœur (fenêtre de 2 min) pendant 2 min | cAdvisor |
+| `MemoireConteneurElevee` | warning | Mémoire > 85 % de la limite `mem_limit` pendant 2 min | cAdvisor |
+| `LatenceP95Elevee` | warning | p95 Traefik > 1 s pendant 2 min (fenêtre de 5 min) | Traefik |
+| `TauxErreurs5xxEleve` | critical | Plus de 5 % de réponses 5xx pendant 1 min (fenêtre de 5 min) | Traefik |
+| `ForceBruteConnexion` | critical | Plus de 10 connexions échouées en 5 min depuis la même IP | Loki → Prometheus |
+| `VulnerabiliteCritique` | critical | `security_findings{severity="critical"} > 0` (alimentée en phase 6) | chaîne CI/CD |
+
+Fichiers :
+
+- `observability/prometheus/alert.rules.yml` : les 8 règles. Labels `severity`, `domaine`, `service` ; annotations `titre`, `resume`, `description`, `dashboard` (lues par le modèle d'e-mail).
+- `observability/prometheus/tests/alert.rules.test.yml` : tests unitaires `promtool` (sonde, force brute, CPU, conteneur arrêté, mise en veille de l'hôte, vulnérabilité).
+- `observability/loki/rules/fake/regles.yml` : règle d'enregistrement `roundcube:connexions_echouees_5m:par_ip`, évaluée toutes les 30 s par le ruler de Loki et écrite dans Prometheus en remote write (`fake` est le locataire par défaut quand l'authentification est désactivée).
+
+```powershell
+# Valider les règles et lancer les tests unitaires
+docker run --rm --entrypoint promtool -v "${PWD}/observability/prometheus:/etc/prometheus" prom/prometheus:v3.16.0 check config /etc/prometheus/prometheus.yml
+docker run --rm --entrypoint promtool -v "${PWD}/observability/prometheus:/etc/prometheus" prom/prometheus:v3.16.0 test rules /etc/prometheus/tests/alert.rules.test.yml
+# Valider Alertmanager
+docker run --rm --entrypoint amtool -v "${PWD}/observability/alertmanager:/etc/alertmanager" prom/alertmanager:v0.35.1 check-config /etc/alertmanager/alertmanager.yml
+```
+
+Choix notables :
+
+- **Conteneur arrêté** : cAdvisor cesse simplement d'exporter un conteneur arrêté, il n'y a donc pas de série « à zéro » à surveiller. La règle compare le `container_last_seen` de chaque conteneur (sur la dernière heure) au plus récent de tous, et non à l'horloge. Une première version comparait à `time()`. Au réveil d'une mise en veille de l'hôte, la VM Docker suspendue avait laissé toutes les valeurs en retard, et l'alerte s'est déclenchée pour les 15 conteneurs à la fois. La règle reste neutralisée si cAdvisor est DOWN.
+- **CPU** : 100 % = un cœur, comme sur le tableau de bord. La fenêtre `rate` est de 2 min (8 échantillons) : avec 1 min, un échantillon cAdvisor manquant suffisait à remettre le délai `for` à zéro.
+- **Mémoire** : rapportée à la limite du conteneur. Des `mem_limit` sont ajoutés : 512 Mo pour Roundcube et PostgreSQL, 768 Mo pour GreenMail (Java), 256 Mo pour Traefik et cAdvisor, 1 Go par défaut pour la pile d'observabilité.
+
+### Alertmanager (`observability/alertmanager/`)
+
+- **Envoi** : par SMTP vers `mailserver:3025` (GreenMail), sans TLS (serveur de test). Expéditeur `alertmanager@webmail.local`, destinataire `alertes@webmail.local`.
+- **Boîte `alertes@`** : créée dans GreenMail (variable `ALERT_MAILBOX_PASSWORD` du `.env`). On s'y connecte dans Roundcube comme n'importe quel utilisateur.
+- **Regroupement** : par `alertname`, service et IP. `group_wait` vaut 30 s (10 s pour les critiques) et `group_interval` 1 min, ce qui fixe aussi le délai d'envoi de la résolution. `repeat_interval` vaut 4 h.
+- **Résolution** : `send_resolved: true`. Un e-mail « [RÉSOLU] » est envoyé, avec l'heure de fin et la durée.
+- **Inhibition** : `WebmailIndisponible` retient `TauxErreurs5xxEleve` et `LatenceP95Elevee`.
+- **Liens** : `--web.external-url` est défini sur Prometheus (`http://127.0.0.1:9090`) et sur Alertmanager (`http://127.0.0.1:9093`), pour que les liens des e-mails soient cliquables depuis l'hôte.
+
+Modèle d'e-mail (`templates/mail.tmpl`, HTML et texte) :
+
+- objet `[ALERTE CRITICAL] Webmail indisponible — webmail` ou `[RÉSOLU] …` ;
+- bandeau coloré : rouge (critical), orange (warning), vert (résolu) ;
+- une carte par alerte : résumé avec les valeurs, sévérité, service, domaine, heures de début et de fin, description et piste d'action ;
+- bouton « Ouvrir le tableau de bord Grafana » et lien vers la règle dans Prometheus.
+
+### Tableaux de bord
+
+- Panneau **« Alertes actives »** en tête des trois tableaux de bord : requête `ALERTS`, alertes en cours (rouge) ou en attente du délai `for` (jaune), avec la sévérité colorée.
+- Tableau de bord Sécurité : courbe des connexions échouées sur 5 min par IP, avec la ligne de seuil à 10.
+
+### Démonstration (`scripts/demo_alertes.py`)
+
+```powershell
+python scripts/demo_alertes.py tout              # force brute + CPU en parallèle, puis arrêt de Roundcube
+python scripts/demo_alertes.py arret|bruteforce|cpu
+.venv\Scripts\python scripts/demo_alertes.py tout --captures   # avec les captures 08 à 12
+```
+
+Pour chaque alerte, le script vérifie l'état `firing` dans Prometheus, puis lit en IMAP la boîte `alertes@` jusqu'à recevoir l'e-mail d'alerte et l'e-mail de résolution. `--vider-boite` repart d'une boîte vide.
+
+Sous Windows, le script empêche la mise en veille pendant son exécution (`SetThreadExecutionState`). Une veille suspend la VM de Docker Desktop : les minuteries d'Alertmanager restent figées, et un e-mail de résolution peut partir des heures plus tard.

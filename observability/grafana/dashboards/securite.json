@@ -49,7 +49,7 @@
     {
       "type": "row",
       "id": 1,
-      "title": "Vulnérabilités (chaîne CI/CD, phases 6 à 9)",
+      "title": "Alertes",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -60,13 +60,201 @@
       "panels": []
     },
     {
-      "type": "text",
+      "type": "table",
       "id": 2,
+      "title": "Alertes actives",
+      "description": "Alertes Prometheus en cours ou en attente (délai « for » pas encore écoulé). Les notifications partent par e-mail vers alertes@webmail.local via Alertmanager (http://127.0.0.1:9093).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(ALERTS{alertstate=~\"firing|pending\"})",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Aucune alerte active",
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "string"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "—"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "État"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "firing": {
+                        "text": "En cours",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "pending": {
+                        "text": "En attente (délai « for »)",
+                        "color": "yellow",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 210
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sévérité"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "critical": {
+                        "text": "CRITICAL",
+                        "color": "dark-red",
+                        "index": 0
+                      },
+                      "warning": {
+                        "text": "WARNING",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "instance": true,
+              "id": true,
+              "container_label_com_docker_compose_project": true
+            },
+            "renameByName": {
+              "alertstate": "État",
+              "alertname": "Alerte",
+              "severity": "Sévérité",
+              "domaine": "Domaine",
+              "service": "Service",
+              "container_label_com_docker_compose_service": "Conteneur",
+              "cible": "Sonde",
+              "client_ip": "Adresse IP",
+              "tool": "Outil"
+            },
+            "indexByName": {
+              "alertstate": 0,
+              "severity": 1,
+              "alertname": 2,
+              "domaine": 3,
+              "service": 4,
+              "container_label_com_docker_compose_service": 5,
+              "cible": 6,
+              "client_ip": 7,
+              "tool": 8
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "id": 3,
+      "title": "Vulnérabilités (chaîne CI/CD, phases 6 à 9)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "text",
+      "id": 4,
       "title": "À propos",
       "description": "",
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 8,
         "w": 24,
         "h": 3
       },
@@ -82,7 +270,7 @@
     },
     {
       "type": "stat",
-      "id": 3,
+      "id": 5,
       "title": "Vulnérabilités critiques",
       "description": "Alimenté en phase 9 (DefectDojo).",
       "datasource": {
@@ -91,7 +279,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 4,
+        "y": 11,
         "w": 6,
         "h": 4
       },
@@ -155,7 +343,7 @@
     },
     {
       "type": "stat",
-      "id": 4,
+      "id": 6,
       "title": "Vulnérabilités élevées",
       "description": "Alimenté en phase 9 (DefectDojo).",
       "datasource": {
@@ -164,7 +352,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 4,
+        "y": 11,
         "w": 6,
         "h": 4
       },
@@ -228,7 +416,7 @@
     },
     {
       "type": "stat",
-      "id": 5,
+      "id": 7,
       "title": "Vulnérabilités moyennes",
       "description": "Alimenté en phase 9 (DefectDojo).",
       "datasource": {
@@ -237,7 +425,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 4,
+        "y": 11,
         "w": 6,
         "h": 4
       },
@@ -301,7 +489,7 @@
     },
     {
       "type": "stat",
-      "id": 6,
+      "id": 8,
       "title": "Vulnérabilités faibles",
       "description": "Alimenté en phase 9 (DefectDojo).",
       "datasource": {
@@ -310,7 +498,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 4,
+        "y": 11,
         "w": 6,
         "h": 4
       },
@@ -374,7 +562,7 @@
     },
     {
       "type": "bargauge",
-      "id": 7,
+      "id": 9,
       "title": "Vulnérabilités par outil",
       "description": "Alimenté à partir des phases 6 à 9 (Semgrep, Trivy, Gitleaks, ZAP).",
       "datasource": {
@@ -383,7 +571,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 15,
         "w": 12,
         "h": 7
       },
@@ -439,7 +627,7 @@
     },
     {
       "type": "stat",
-      "id": 8,
+      "id": 10,
       "title": "Statut de la dernière pipeline",
       "description": "Alimenté en phases 6 et 7 (GitHub Actions, politique de blocage).",
       "datasource": {
@@ -448,7 +636,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 8,
+        "y": 15,
         "w": 6,
         "h": 7
       },
@@ -517,7 +705,7 @@
     },
     {
       "type": "stat",
-      "id": 9,
+      "id": 11,
       "title": "Dernière exécution",
       "description": "Alimenté en phase 6.",
       "datasource": {
@@ -526,7 +714,7 @@
       },
       "gridPos": {
         "x": 18,
-        "y": 8,
+        "y": 15,
         "w": 6,
         "h": 7
       },
@@ -582,12 +770,12 @@
     },
     {
       "type": "row",
-      "id": 10,
+      "id": 12,
       "title": "Authentification au webmail",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 15,
+        "y": 22,
         "w": 24,
         "h": 1
       },
@@ -595,7 +783,7 @@
     },
     {
       "type": "stat",
-      "id": 11,
+      "id": 13,
       "title": "Connexions échouées (période)",
       "description": "",
       "datasource": {
@@ -604,7 +792,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 23,
         "w": 6,
         "h": 7
       },
@@ -667,7 +855,7 @@
     },
     {
       "type": "stat",
-      "id": 12,
+      "id": 14,
       "title": "Adresses IP distinctes en échec",
       "description": "",
       "datasource": {
@@ -676,7 +864,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 16,
+        "y": 23,
         "w": 6,
         "h": 7
       },
@@ -739,7 +927,7 @@
     },
     {
       "type": "bargauge",
-      "id": 13,
+      "id": 15,
       "title": "Connexions échouées par adresse IP",
       "description": "IP réelle du client (en-tête X-Forwarded-For posé par Traefik).",
       "datasource": {
@@ -748,7 +936,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 23,
         "w": 12,
         "h": 7
       },
@@ -807,7 +995,7 @@
     },
     {
       "type": "timeseries",
-      "id": 14,
+      "id": 16,
       "title": "Connexions échouées dans le temps",
       "description": "",
       "datasource": {
@@ -816,7 +1004,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 23,
+        "y": 30,
         "w": 12,
         "h": 8
       },
@@ -876,7 +1064,7 @@
     },
     {
       "type": "bargauge",
-      "id": 15,
+      "id": 17,
       "title": "Comptes visés par les échecs",
       "description": "",
       "datasource": {
@@ -885,7 +1073,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 23,
+        "y": 30,
         "w": 12,
         "h": 8
       },
@@ -943,8 +1131,93 @@
       }
     },
     {
+      "type": "timeseries",
+      "id": 18,
+      "title": "Connexions échouées sur 5 min glissantes, par IP (seuil d'alerte : 10)",
+      "description": "Série calculée par le ruler de Loki et écrite dans Prometheus ; l'alerte ForceBruteConnexion se déclenche au-delà de 10.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "roundcube:connexions_echouees_5m:par_ip",
+          "legendFormat": "{{client_ip}}",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0,
+            "thresholdsStyle": {
+              "mode": "line+area"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "transparent"
+              },
+              {
+                "value": 10,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
       "type": "logs",
-      "id": 16,
+      "id": 19,
       "title": "Détail des connexions échouées",
       "description": "",
       "datasource": {
@@ -953,7 +1226,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 31,
+        "y": 45,
         "w": 24,
         "h": 8
       },
@@ -987,12 +1260,12 @@
     },
     {
       "type": "row",
-      "id": 17,
+      "id": 20,
       "title": "Requêtes rejetées (Traefik)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 39,
+        "y": 53,
         "w": 24,
         "h": 1
       },
@@ -1000,7 +1273,7 @@
     },
     {
       "type": "bargauge",
-      "id": 18,
+      "id": 21,
       "title": "Réponses 4xx par adresse IP",
       "description": "",
       "datasource": {
@@ -1009,7 +1282,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 54,
         "w": 12,
         "h": 8
       },
@@ -1068,7 +1341,7 @@
     },
     {
       "type": "timeseries",
-      "id": 19,
+      "id": 22,
       "title": "Réponses 401 / 403 / 404",
       "description": "",
       "datasource": {
@@ -1077,7 +1350,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 40,
+        "y": 54,
         "w": 12,
         "h": 8
       },

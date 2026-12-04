@@ -30,7 +30,7 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 | Logs | Loki + **Grafana Alloy** (Promtail est en fin de vie depuis 2026 : plus de correctifs de sécurité). Alloy lit Docker via `docker-socket-proxy` en lecture seule. |
 | Traces | Traefik → OpenTelemetry Collector → Tempo (Tempo génère aussi des métriques de service vers Prometheus) |
 | Dashboards | Grafana (provisionné par fichiers) |
-| Alerting | Prometheus Alertmanager + Grafana alerting → e-mail (MailHog) / webhook Discord ou Slack |
+| Alerting | Règles Prometheus (+ règle d'enregistrement Loki pour la force brute) → Alertmanager → e-mail vers `alertes@webmail.local` (GreenMail, lisible dans Roundcube) ; webhook Discord/Slack en option |
 | Tests de charge | k6 (métriques envoyées vers Prometheus via remote write) |
 
 ## Arborescence cible

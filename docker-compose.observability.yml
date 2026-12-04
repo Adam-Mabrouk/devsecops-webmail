@@ -11,6 +11,9 @@ x-durcissement: &durcissement
   restart: unless-stopped
   security_opt: ["no-new-privileges:true"]
   networks: [webmail]
+  # Limite mémoire par défaut : protège l'hôte et donne une référence à l'alerte
+  # MemoireConteneurElevee (mémoire utilisée / limite > 85 %).
+  mem_limit: 1g
 
 services:
   # ---------------------------------------------------------------- Métriques
@@ -22,6 +25,7 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
       - --web.enable-lifecycle                  # rechargement à chaud : POST /-/reload
+      - --web.external-url=http://127.0.0.1:9090  # liens « Source » des e-mails d'alerte
       - --web.enable-remote-write-receiver      # reçoit les métriques de Tempo et de k6
       - --enable-feature=exemplar-storage       # liens métriques -> traces
     volumes:
@@ -42,8 +46,10 @@ services:
     command:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
+      - --web.external-url=http://127.0.0.1:9093  # lien vers Alertmanager dans les e-mails
     volumes:
       - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./observability/alertmanager/templates:/etc/alertmanager/templates:ro
       - alertmanager-data:/alertmanager
     ports:
       - "127.0.0.1:9093:9093"
@@ -78,6 +84,7 @@ services:
     # containerd par socket Unix, il ne peut donc pas passer par docker-socket-proxy ;
     # étant déjà privilégié, le proxy ne réduirait de toute façon pas ses droits.
     privileged: true
+    mem_limit: 256m
     devices:
       - /dev/kmsg
     command:
@@ -108,6 +115,7 @@ services:
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
       - ./observability/loki/loki.yml:/etc/loki/loki.yml:ro
+      - ./observability/loki/rules:/etc/loki/rules:ro   # règles du ruler (connexions échouées par IP)
       - loki-data:/loki
     ports:
       - "127.0.0.1:3100:3100"

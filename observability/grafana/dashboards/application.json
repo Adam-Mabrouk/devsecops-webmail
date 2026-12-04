@@ -49,7 +49,7 @@
     {
       "type": "row",
       "id": 1,
-      "title": "Vue d'ensemble",
+      "title": "Alertes",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -60,8 +60,196 @@
       "panels": []
     },
     {
-      "type": "stat",
+      "type": "table",
       "id": 2,
+      "title": "Alertes actives",
+      "description": "Alertes Prometheus en cours ou en attente (délai « for » pas encore écoulé). Les notifications partent par e-mail vers alertes@webmail.local via Alertmanager (http://127.0.0.1:9093).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 24,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(ALERTS{alertstate=~\"firing|pending\"})",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "Aucune alerte active",
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byType",
+              "options": "string"
+            },
+            "properties": [
+              {
+                "id": "noValue",
+                "value": "—"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "État"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "firing": {
+                        "text": "En cours",
+                        "color": "red",
+                        "index": 0
+                      },
+                      "pending": {
+                        "text": "En attente (délai « for »)",
+                        "color": "yellow",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 210
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sévérité"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "critical": {
+                        "text": "CRITICAL",
+                        "color": "dark-red",
+                        "index": 0
+                      },
+                      "warning": {
+                        "text": "WARNING",
+                        "color": "orange",
+                        "index": 1
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "Value": true,
+              "job": true,
+              "instance": true,
+              "id": true,
+              "container_label_com_docker_compose_project": true
+            },
+            "renameByName": {
+              "alertstate": "État",
+              "alertname": "Alerte",
+              "severity": "Sévérité",
+              "domaine": "Domaine",
+              "service": "Service",
+              "container_label_com_docker_compose_service": "Conteneur",
+              "cible": "Sonde",
+              "client_ip": "Adresse IP",
+              "tool": "Outil"
+            },
+            "indexByName": {
+              "alertstate": 0,
+              "severity": 1,
+              "alertname": 2,
+              "domaine": 3,
+              "service": 4,
+              "container_label_com_docker_compose_service": 5,
+              "cible": 6,
+              "client_ip": 7,
+              "tool": 8
+            }
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "id": 3,
+      "title": "Vue d'ensemble",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "id": 4,
       "title": "Requêtes / s",
       "description": "",
       "datasource": {
@@ -70,7 +258,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 1,
+        "y": 8,
         "w": 4,
         "h": 5
       },
@@ -126,7 +314,7 @@
     },
     {
       "type": "stat",
-      "id": 3,
+      "id": 5,
       "title": "Latence p95",
       "description": "",
       "datasource": {
@@ -135,7 +323,7 @@
       },
       "gridPos": {
         "x": 4,
-        "y": 1,
+        "y": 8,
         "w": 4,
         "h": 5
       },
@@ -198,7 +386,7 @@
     },
     {
       "type": "stat",
-      "id": 4,
+      "id": 6,
       "title": "Erreurs 5xx",
       "description": "",
       "datasource": {
@@ -207,7 +395,7 @@
       },
       "gridPos": {
         "x": 8,
-        "y": 1,
+        "y": 8,
         "w": 4,
         "h": 5
       },
@@ -271,7 +459,7 @@
     },
     {
       "type": "stat",
-      "id": 5,
+      "id": 7,
       "title": "Erreurs 4xx",
       "description": "",
       "datasource": {
@@ -280,7 +468,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 1,
+        "y": 8,
         "w": 4,
         "h": 5
       },
@@ -344,7 +532,7 @@
     },
     {
       "type": "stat",
-      "id": 6,
+      "id": 8,
       "title": "Disponibilité du webmail (période)",
       "description": "Part des sondes HTTP réussies sur le parcours utilisateur (via Traefik) sur la période affichée.",
       "datasource": {
@@ -353,7 +541,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 1,
+        "y": 8,
         "w": 4,
         "h": 5
       },
@@ -417,7 +605,7 @@
     },
     {
       "type": "stat",
-      "id": 7,
+      "id": 9,
       "title": "Connexions (période)",
       "description": "",
       "datasource": {
@@ -426,7 +614,7 @@
       },
       "gridPos": {
         "x": 20,
-        "y": 1,
+        "y": 8,
         "w": 4,
         "h": 5
       },
@@ -523,12 +711,12 @@
     },
     {
       "type": "row",
-      "id": 8,
+      "id": 10,
       "title": "Trafic HTTP (Traefik)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 6,
+        "y": 13,
         "w": 24,
         "h": 1
       },
@@ -536,7 +724,7 @@
     },
     {
       "type": "timeseries",
-      "id": 9,
+      "id": 11,
       "title": "Requêtes / s par classe de statut",
       "description": "Inclut les sondes blackbox (une requête toutes les 15 s).",
       "datasource": {
@@ -545,7 +733,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 7,
+        "y": 14,
         "w": 12,
         "h": 9
       },
@@ -666,7 +854,7 @@
     },
     {
       "type": "timeseries",
-      "id": 10,
+      "id": 12,
       "title": "Latence (p50, p95, p99)",
       "description": "Calculée à partir de l'histogramme Traefik (seuils de 50 ms à 10 s).",
       "datasource": {
@@ -675,7 +863,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 7,
+        "y": 14,
         "w": 12,
         "h": 9
       },
@@ -757,7 +945,7 @@
     },
     {
       "type": "timeseries",
-      "id": 11,
+      "id": 13,
       "title": "Taux d'erreurs 4xx / 5xx",
       "description": "",
       "datasource": {
@@ -766,7 +954,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 23,
         "w": 12,
         "h": 8
       },
@@ -868,7 +1056,7 @@
     },
     {
       "type": "timeseries",
-      "id": 12,
+      "id": 14,
       "title": "Requêtes / s par méthode",
       "description": "",
       "datasource": {
@@ -877,7 +1065,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 23,
         "w": 12,
         "h": 8
       },
@@ -937,12 +1125,12 @@
     },
     {
       "type": "row",
-      "id": 13,
+      "id": 15,
       "title": "Disponibilité (sondes blackbox)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 31,
         "w": 24,
         "h": 1
       },
@@ -950,7 +1138,7 @@
     },
     {
       "type": "state-timeline",
-      "id": 14,
+      "id": 16,
       "title": "État des sondes",
       "description": "",
       "datasource": {
@@ -959,7 +1147,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 25,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -1031,7 +1219,7 @@
     },
     {
       "type": "timeseries",
-      "id": 15,
+      "id": 17,
       "title": "Durée des sondes",
       "description": "",
       "datasource": {
@@ -1040,7 +1228,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 25,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -1100,12 +1288,12 @@
     },
     {
       "type": "row",
-      "id": 16,
+      "id": 18,
       "title": "Connexions au webmail",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 33,
+        "y": 40,
         "w": 24,
         "h": 1
       },
@@ -1113,7 +1301,7 @@
     },
     {
       "type": "timeseries",
-      "id": 17,
+      "id": 19,
       "title": "Connexions Roundcube",
       "description": "Extraites des logs Roundcube par Alloy (métrique loki_process_custom_roundcube_logins_total).",
       "datasource": {
@@ -1122,7 +1310,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 34,
+        "y": 41,
         "w": 12,
         "h": 8
       },
@@ -1225,7 +1413,7 @@
     },
     {
       "type": "logs",
-      "id": 18,
+      "id": 20,
       "title": "Connexions (logs Roundcube)",
       "description": "",
       "datasource": {
@@ -1234,7 +1422,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 34,
+        "y": 41,
         "w": 12,
         "h": 8
       },
@@ -1268,12 +1456,12 @@
     },
     {
       "type": "row",
-      "id": 19,
+      "id": 21,
       "title": "Logs d'accès (Traefik → Loki, liens vers Tempo)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 42,
+        "y": 49,
         "w": 24,
         "h": 1
       },
@@ -1281,7 +1469,7 @@
     },
     {
       "type": "logs",
-      "id": 20,
+      "id": 22,
       "title": "Logs d'accès",
       "description": "Cliquer sur une ligne puis sur « Voir la trace » pour ouvrir la trace Tempo correspondante.",
       "datasource": {
@@ -1290,7 +1478,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 50,
         "w": 24,
         "h": 12
       },

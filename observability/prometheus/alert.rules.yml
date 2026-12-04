@@ -1,4 +1,166 @@
-# Règles d'alerte Prometheus.
-# Les règles du projet (CPU, RAM, webmail indisponible, latence p95, taux de 5xx,
-# vulnérabilité critique) sont ajoutées en phase 5.
-groups: []
+# Règles d'alerte Prometheus (phase 5).
+#
+# Chaque alerte porte :
+#   - severity : critical (action immédiate) ou warning (à surveiller) ;
+#   - domaine  : infrastructure, application ou securite (tableau de bord concerné) ;
+#   - service  : le service touché ;
+# et les annotations lues par le modèle d'e-mail d'Alertmanager :
+#   - titre    : libellé fixe de l'alerte (objet du mail) ;
+#   - resume   : résumé avec les valeurs ;
+#   - description : explication et piste d'action ;
+#   - dashboard : lien vers le tableau de bord Grafana.
+#
+# La détection de force brute est calculée par Loki (observability/loki/rules/) qui
+# écrit la série roundcube:connexions_echouees_5m:par_ip dans Prometheus ;
+# l'alerte elle-même est définie ici, pour que toutes les alertes passent par un seul point.
+
+groups:
+  # ------------------------------------------------------------ Disponibilité
+  - name: disponibilite
+    rules:
+      - alert: WebmailIndisponible
+        expr: probe_success{job="blackbox-http", cible="Webmail (via Traefik)"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          domaine: application
+          service: webmail
+        annotations:
+          titre: Webmail indisponible
+          resume: "La sonde HTTP « {{ $labels.cible }} » échoue depuis plus d'une minute."
+          description: >-
+            Le parcours utilisateur (http://localhost:8080 via Traefik) ne répond plus en 2xx.
+            Vérifier l'état des conteneurs traefik et roundcube (docker compose -f docker-compose.app.yml ps).
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
+      - alert: ConteneurArrete
+        # cAdvisor cesse d'exporter un conteneur arrêté. On compare la dernière fois où chaque
+        # conteneur a été vu (sur la dernière heure, pour garder la série) à la dernière fois où
+        # cAdvisor a vu un conteneur quelconque, et non à l'horloge : si cAdvisor prend du retard
+        # (VM Docker suspendue par la mise en veille de l'hôte, redémarrage de cAdvisor), tous les
+        # conteneurs ont le même retard et aucune fausse alerte n'est émise.
+        expr: >-
+          scalar(max(container_last_seen{container_label_com_docker_compose_service!=""}))
+            - max by (container_label_com_docker_compose_project, container_label_com_docker_compose_service)
+                (max_over_time(container_last_seen{container_label_com_docker_compose_service!=""}[1h]))
+          > 60
+          and on() (up{job="cadvisor"} == 1)
+        for: 0m
+        labels:
+          severity: critical
+          domaine: infrastructure
+        annotations:
+          titre: Conteneur arrêté
+          resume: >-
+            Le conteneur « {{ $labels.container_label_com_docker_compose_service }} »
+            ({{ $labels.container_label_com_docker_compose_project }}) n'est plus vu depuis {{ $value | humanizeDuration }}.
+          description: >-
+            Le conteneur s'est arrêté ou a planté. Consulter ses logs dans Grafana (Explore, Loki)
+            puis le redémarrer (docker compose ... up -d).
+          dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+  # ---------------------------------------------------------------- Ressources
+  - name: ressources
+    rules:
+      - alert: CpuConteneurEleve
+        # 100 % = un cœur entièrement occupé (même échelle que le tableau de bord).
+        # Fenêtre de 2 min (8 échantillons cAdvisor) : avec 1 min, un échantillon manquant
+        # suffisait à remettre le délai « for » à zéro.
+        expr: >-
+          sum by (container_label_com_docker_compose_service)
+            (rate(container_cpu_usage_seconds_total{container_label_com_docker_compose_service!=""}[2m])) * 100 > 80
+        for: 2m
+        labels:
+          severity: warning
+          domaine: infrastructure
+        annotations:
+          titre: CPU élevé sur un conteneur
+          resume: >-
+            Le conteneur « {{ $labels.container_label_com_docker_compose_service }} » utilise
+            {{ $value | printf "%.0f" }} % d'un cœur depuis plus de 2 minutes.
+          description: Charge anormale ou boucle infinie. Comparer avec le trafic HTTP et les logs du conteneur.
+          dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+      - alert: MemoireConteneurElevee
+        # Rapporté à la limite mémoire du conteneur (mem_limit dans les fichiers compose).
+        expr: >-
+          100 * max by (container_label_com_docker_compose_service) (container_memory_working_set_bytes{container_label_com_docker_compose_service!=""})
+            / max by (container_label_com_docker_compose_service) (container_spec_memory_limit_bytes{container_label_com_docker_compose_service!=""} > 0)
+          > 85
+        for: 2m
+        labels:
+          severity: warning
+          domaine: infrastructure
+        annotations:
+          titre: Mémoire élevée sur un conteneur
+          resume: >-
+            Le conteneur « {{ $labels.container_label_com_docker_compose_service }} » utilise
+            {{ $value | printf "%.0f" }} % de sa limite mémoire.
+          description: Au-delà de 100 %, le noyau tue le processus (OOM). Rechercher une fuite mémoire ou relever la limite.
+          dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+  # ------------------------------------------------------------------ Trafic HTTP
+  - name: trafic-http
+    rules:
+      - alert: LatenceP95Elevee
+        expr: >-
+          histogram_quantile(0.95, sum by (le)
+            (rate(traefik_service_request_duration_seconds_bucket{service="roundcube@file"}[5m]))) > 1
+        for: 2m
+        labels:
+          severity: warning
+          domaine: application
+          service: roundcube
+        annotations:
+          titre: Latence p95 élevée
+          resume: "95 % des requêtes répondent en moins de {{ $value | humanizeDuration }} (seuil : 1 s) depuis 2 minutes."
+          description: Le webmail ralentit. Ouvrir une trace lente dans Tempo depuis le tableau de bord Application.
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
+      - alert: TauxErreurs5xxEleve
+        expr: >-
+          sum(rate(traefik_service_requests_total{service="roundcube@file", code=~"5.."}[5m]))
+            / sum(rate(traefik_service_requests_total{service="roundcube@file"}[5m])) > 0.05
+        for: 1m
+        labels:
+          severity: critical
+          domaine: application
+          service: roundcube
+        annotations:
+          titre: Taux d'erreurs 5xx élevé
+          resume: "{{ $value | humanizePercentage }} des requêtes finissent en erreur 5xx (seuil : 5 %)."
+          description: Erreurs côté serveur (Roundcube, base de données ou IMAP). Consulter les logs Roundcube dans Loki.
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
+  # ------------------------------------------------------------------ Sécurité
+  - name: securite
+    rules:
+      - alert: ForceBruteConnexion
+        # Série calculée par la règle d'enregistrement Loki (observability/loki/rules/fake/regles.yml).
+        expr: roundcube:connexions_echouees_5m:par_ip > 10
+        for: 0m
+        labels:
+          severity: critical
+          domaine: securite
+          service: roundcube
+        annotations:
+          titre: Force brute sur le webmail
+          resume: "{{ $value | printf \"%.0f\" }} connexions échouées en 5 minutes depuis l'adresse {{ $labels.client_ip }} (seuil : 10)."
+          description: >-
+            Tentatives répétées de connexion depuis une même adresse IP. Identifier les comptes visés
+            (tableau de bord Sécurité) et bloquer l'adresse sur Traefik si l'attaque continue.
+          dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+      - alert: VulnerabiliteCritique
+        # Alimentée à partir de la phase 6 (rapports de la chaîne CI/CD, via DefectDojo en phase 9).
+        expr: sum by (tool) (security_findings{severity="critical"}) > 0
+        for: 0m
+        labels:
+          severity: critical
+          domaine: securite
+          service: chaine-ci-cd
+        annotations:
+          titre: Vulnérabilité critique détectée
+          resume: "{{ $value | printf \"%.0f\" }} vulnérabilité(s) critique(s) détectée(s) par {{ $labels.tool }}."
+          description: La politique de blocage refuse le déploiement tant qu'elle n'est pas corrigée. Voir le détail dans DefectDojo.
+          dashboard: http://127.0.0.1:3000/d/dsw-securite

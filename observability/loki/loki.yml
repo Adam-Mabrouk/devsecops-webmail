@@ -40,8 +40,24 @@ compactor:
 pattern_ingester:
   enabled: true                     # alimente « Logs Drilldown » dans Grafana
 
+# Ruler : évalue les règles de observability/loki/rules/<locataire>/*.yml.
+# Les règles d'enregistrement sont écrites dans Prometheus (remote write).
 ruler:
+  storage:
+    type: local
+    local:
+      directory: /etc/loki/rules
+  rule_path: /loki/ruler-temp
+  evaluation_interval: 30s
+  enable_api: true
   alertmanager_url: http://alertmanager:9093
+  wal:
+    dir: /loki/ruler-wal
+  remote_write:
+    enabled: true
+    clients:
+      prometheus:
+        url: http://prometheus:9090/api/v1/write
 
 analytics:
   reporting_enabled: false

@@ -1,11 +1,42 @@
-# Configuration minimale d'Alertmanager.
-# Les destinataires (e-mail via GreenMail, webhook) sont configurés en phase 5.
+# Alertmanager : regroupe les alertes de Prometheus et envoie les notifications.
+# Les e-mails partent vers la boîte alertes@webmail.local du serveur de test GreenMail,
+# lisible dans Roundcube (http://localhost:8080). Un mail de résolution est envoyé
+# quand l'alerte se termine (send_resolved).
+
+global:
+  smtp_smarthost: mailserver:3025        # SMTP de GreenMail (réseau interne webmail-net)
+  smtp_from: "Alertmanager DevSecOps Webmail <alertmanager@webmail.local>"
+  smtp_hello: alertmanager.webmail.local
+  smtp_require_tls: false                # serveur de test sans TLS (à activer en production)
+  resolve_timeout: 5m
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
 route:
-  receiver: "aucun"
-  group_by: [alertname]
-  group_wait: 30s
-  group_interval: 5m
-  repeat_interval: 4h
+  receiver: email-alertes
+  # Une notification par type d'alerte et par service touché.
+  group_by: [alertname, service, container_label_com_docker_compose_service, client_ip]
+  group_wait: 30s          # attente avant le premier envoi (regroupe les alertes simultanées)
+  group_interval: 1m       # délai avant de renvoyer un groupe modifié (dont la résolution)
+  repeat_interval: 4h      # rappel si l'alerte dure
+  routes:
+    - matchers: [severity="critical"]
+      receiver: email-alertes
+      group_wait: 10s      # les alertes critiques partent plus vite
+
+# Inhibition : quand le webmail est totalement indisponible, les alertes de
+# symptôme (erreurs 5xx, latence) n'apportent rien et ne sont pas envoyées.
+inhibit_rules:
+  - source_matchers: [alertname="WebmailIndisponible"]
+    target_matchers: [alertname=~"TauxErreurs5xxEleve|LatenceP95Elevee"]
 
 receivers:
-  - name: "aucun"
+  - name: email-alertes
+    email_configs:
+      - to: alertes@webmail.local
+        send_resolved: true
+        headers:
+          Subject: '{{ template "mail.objet" . }}'
+        html: '{{ template "mail.html" . }}'
+        text: '{{ template "mail.texte" . }}'

@@ -9,11 +9,20 @@ Produit, dans docs/captures/ (fenêtre 1600x900, capture pleine page) :
   06-dashboard-application.png    Tableau de bord Application (hauteur complète)
   07-dashboard-securite.png       Tableau de bord Sécurité (hauteur complète)
 
+Captures d'alerting (phase 5), prises seulement sur demande (--seulement), pendant
+que des alertes sont actives : scripts/demo_alertes.py les déclenche au bon moment.
+  08-prometheus-alertes.png       Page Alerts de Prometheus
+  09-alertmanager.png             Alertes reçues par Alertmanager
+  10-dashboard-securite-alertes.png  Tableau de bord Sécurité, panneau « Alertes actives »
+  11-mail-alerte.png              E-mail d'alerte dans Roundcube (boîte alertes@)
+  12-mail-resolution.png          E-mail de résolution dans Roundcube
+
 Prérequis : les piles app et observability sont démarrées, fichier .env présent.
 Utilisation (depuis la racine du dépôt) :
-  .venv\\Scripts\\python scripts/captures.py              # génère du trafic puis capture
+  .venv\\Scripts\\python scripts/captures.py              # génère du trafic puis capture (01 à 07)
   .venv\\Scripts\\python scripts/captures.py --sans-trafic
   .venv\\Scripts\\python scripts/captures.py --visible    # navigateur affiché (débogage)
+  .venv\\Scripts\\python scripts/captures.py --sans-trafic --seulement alertes-prometheus,alertmanager
 """
 
 from __future__ import annotations
@@ -42,6 +51,10 @@ REQUETE_LOKI = '{service="traefik", log_type="access"}'
 TABLEAUX = (("dsw-infrastructure", "05-dashboard-infrastructure.png"),
             ("dsw-application", "06-dashboard-application.png"),
             ("dsw-securite", "07-dashboard-securite.png"))
+
+# Captures disponibles (option --seulement) ; les captures d'alertes ne sont pas prises par défaut.
+CAPTURES_DEFAUT = ("prometheus", "loki", "service-graph", "dashboards")
+CAPTURES_ALERTES = ("alertes-prometheus", "alertmanager", "dashboard-securite-alertes", "mail-alerte")
 
 # Comptes visés par les tentatives de connexion échouées simulées.
 COMPTES_ESSAYES = ("admin", "root", "postmaster", "test")
@@ -74,9 +87,9 @@ def url_explore(datasource_type: str, uid: str, requete: dict, depuis: str = "no
     return f"{GRAFANA}/explore?schemaVersion=1&orgId=1&panes={panes}"
 
 
-def capturer(page: Page, nom: str) -> Path:
+def capturer(page: Page, nom: str, pleine_page: bool = True) -> Path:
     chemin = SORTIE / nom
-    page.screenshot(path=str(chemin), full_page=True)
+    page.screenshot(path=str(chemin), full_page=pleine_page)
     print(f"  -> {chemin.relative_to(RACINE)} ({chemin.stat().st_size // 1024} Kio)")
     return chemin
 
@@ -228,13 +241,18 @@ def capture_service_graph(page: Page) -> None:
     capturer(page, "04-grafana-service-graph.png")
 
 
-def capture_tableau(page: Page, uid: str, nom: str) -> None:
+def capture_tableau(page: Page, uid: str, nom: str, pleine_hauteur: bool = True) -> None:
     """Capture un tableau de bord sur toute sa hauteur : largeur 1600 px, hauteur
     de la fenêtre portée à celle du contenu (Grafana fait défiler un conteneur
     interne, une capture « pleine page » classique s'arrêterait à 900 px)."""
     page.goto(f"{GRAFANA}/d/{uid}?orgId=1&from=now-1h&to=now&kiosk")
     page.locator(".react-grid-layout, [data-testid='dashboard-grid']").first.wait_for(timeout=30000)
     page.wait_for_timeout(2000)
+    if not pleine_hauteur:   # haut du tableau de bord seulement (1600x900)
+        page.locator("[aria-label='Panel loading bar']").first.wait_for(state="detached", timeout=30000)
+        page.wait_for_timeout(2500)
+        capturer(page, nom, pleine_page=False)
+        return
     hauteur = page.evaluate("""() => Math.max(document.documentElement.scrollHeight,
         ...[...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 5
             && getComputedStyle(e).overflowY.match(/auto|scroll/)).map(e => e.scrollHeight + e.getBoundingClientRect().top))""")
@@ -247,13 +265,76 @@ def capture_tableau(page: Page, uid: str, nom: str) -> None:
     page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
 
 
+# ------------------------------------------------------------------ alerting
+def capture_alertes_prometheus(page: Page) -> None:
+    """Page Alerts de Prometheus, limitée aux règles déclenchées, détails dépliés."""
+    page.goto(PROMETHEUS + "/alerts")
+    page.get_by_text("ForceBruteConnexion").first.wait_for()
+    page.wait_for_timeout(1500)
+    # Déplie les règles en cours (« firing ») pour montrer les labels et annotations.
+    for bouton in page.locator("button.mantine-Accordion-control").all():
+        if "firing" in bouton.inner_text().lower():
+            bouton.click()
+            page.wait_for_timeout(300)
+    # Retour en haut : l'en-tête de Prometheus est fixe, il serait dessiné au milieu de la capture.
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(1000)
+    capturer(page, "08-prometheus-alertes.png")
+
+
+def capture_alertmanager(page: Page) -> None:
+    page.goto("http://127.0.0.1:9093/#/alerts")
+    page.get_by_text("ForceBruteConnexion").first.wait_for()
+    page.wait_for_timeout(1500)
+    page.get_by_text("Expand all groups").click()   # groupes repliés par défaut
+    page.wait_for_timeout(800)
+    for bouton in page.get_by_role("button", name=re.compile(r"Info")).all():
+        bouton.click()
+    page.wait_for_timeout(800)
+    capturer(page, "09-alertmanager.png")
+
+
+def ouvrir_mail(page: Page, *motifs: str) -> None:
+    ligne = page.locator("#messagelist tbody tr")
+    for motif in motifs:
+        ligne = ligne.filter(has_text=motif)
+    ligne.first.click()
+    cadre = page.frame_locator("#messagecontframe")
+    cadre.get_by_text("Ouvrir le tableau de bord Grafana").first.wait_for()
+    page.wait_for_timeout(1500)
+
+
+def capture_mails(navigateur, env: dict[str, str]) -> None:
+    """Boîte alertes@ dans Roundcube : un e-mail d'alerte, puis un e-mail de résolution."""
+    contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
+    page = contexte.new_page()
+    page.goto(WEBMAIL + "/")
+    page.fill("#rcmloginuser", f"alertes@{env['MAIL_DOMAIN']}")
+    page.fill("#rcmloginpwd", env["ALERT_MAILBOX_PASSWORD"])
+    page.click("#rcmloginsubmit")
+    page.wait_for_url(re.compile(r"_task=mail"), timeout=15000)
+    page.locator("#messagelist tbody tr").first.wait_for()
+    page.wait_for_load_state("networkidle")
+    ouvrir_mail(page, "[ALERTE CRITICAL]", "Force brute")
+    capturer(page, "11-mail-alerte.png")
+    ouvrir_mail(page, "[RÉSOLU]", "Webmail indisponible")
+    capturer(page, "12-mail-resolution.png")
+    contexte.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sans-trafic", action="store_true", help="ne pas générer de trafic avant les captures")
     parser.add_argument("--tours", type=int, default=5, help="nombre de parcours utilisateur (défaut : 5)")
     parser.add_argument("--attente", type=int, default=30, help="secondes d'attente après le trafic (défaut : 30)")
     parser.add_argument("--visible", action="store_true", help="afficher le navigateur")
+    parser.add_argument("--seulement", help="captures à prendre, séparées par des virgules, parmi : "
+                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES) + " (défaut : les 4 premières)")
     args = parser.parse_args()
+    cles = args.seulement.split(",") if args.seulement else list(CAPTURES_DEFAUT)
+    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES)
+    if inconnues:
+        parser.error(f"capture inconnue : {', '.join(sorted(inconnues))}")
 
     env = lire_env()
     SORTIE.mkdir(parents=True, exist_ok=True)
@@ -272,15 +353,28 @@ def main() -> None:
 
         print("Captures :")
         try:
-            capture_prometheus(page)
-            connexion_grafana(page, env)
-            visite_fraiche(navigateur, env)
-            trace_id = capture_loki(page)
-            print(f"  trace_id de la ligne dépliée : {trace_id}")
-            capture_trace(page, trace_id)
-            capture_service_graph(page)
-            for uid, nom in TABLEAUX:
-                capture_tableau(page, uid, nom)
+            if "prometheus" in cles:
+                capture_prometheus(page)
+            if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes"} & set(cles):
+                connexion_grafana(page, env)
+            if "loki" in cles:
+                visite_fraiche(navigateur, env)
+                trace_id = capture_loki(page)
+                print(f"  trace_id de la ligne dépliée : {trace_id}")
+                capture_trace(page, trace_id)
+            if "service-graph" in cles:
+                capture_service_graph(page)
+            if "dashboards" in cles:
+                for uid, nom in TABLEAUX:
+                    capture_tableau(page, uid, nom)
+            if "alertes-prometheus" in cles:
+                capture_alertes_prometheus(page)
+            if "alertmanager" in cles:
+                capture_alertmanager(page)
+            if "dashboard-securite-alertes" in cles:
+                capture_tableau(page, "dsw-securite", "10-dashboard-securite-alertes.png", pleine_hauteur=False)
+            if "mail-alerte" in cles:
+                capture_mails(navigateur, env)
         except PWTimeout as exc:
             page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
             sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")

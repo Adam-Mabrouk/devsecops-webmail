@@ -1,0 +1,16 @@
+# Règles du « ruler » de Loki (locataire « fake » : Loki tourne sans authentification).
+#
+# Règle d'enregistrement : Loki compte les connexions Roundcube échouées par adresse IP
+# (métadonnée structurée client_ip, extraite par Alloy) et écrit le résultat dans
+# Prometheus (remote write). L'alerte ForceBruteConnexion est définie côté Prometheus
+# (observability/prometheus/alert.rules.yml) : toutes les alertes passent ainsi par
+# Prometheus puis Alertmanager, et apparaissent sur la même page.
+groups:
+  - name: roundcube-connexions
+    interval: 30s
+    rules:
+      - record: roundcube:connexions_echouees_5m:par_ip
+        expr: >-
+          sum by (client_ip) (
+            count_over_time({service="roundcube", event="login", result="failure"} [5m])
+          )

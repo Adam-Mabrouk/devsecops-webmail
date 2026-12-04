@@ -45,6 +45,7 @@ docker compose -f docker-compose.observability.yml up -d --wait
 | Grafana (dossier « DevSecOps Webmail ») | http://127.0.0.1:3000 | `<GRAFANA_ADMIN_USER>` / `<GRAFANA_ADMIN_PASSWORD>` (`.env`) |
 | Prometheus | http://127.0.0.1:9090 | — |
 | Alertmanager | http://127.0.0.1:9093 | — |
+| Boîte des alertes (dans Roundcube) | http://localhost:8080 | `alertes@<MAIL_DOMAIN>` / `<ALERT_MAILBOX_PASSWORD>` (`.env`) |
 | Tableau de bord Traefik | http://127.0.0.1:8090/dashboard/ | — |
 | Interface Alloy | http://127.0.0.1:12345 | — |
 | SMTP / IMAP de test | `127.0.0.1:3025` / `127.0.0.1:3143` | utilisateur de test |
@@ -63,7 +64,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | `traefik/` | Reverse proxy devant Roundcube : métriques HTTP, traces, logs d'accès JSON |
 | `.github/workflows/` | Pipelines CI/CD (`security.yml`, `deploy-dast.yml`) |
 | `security/` | Règles Semgrep, configuration Gitleaks, ZAP et seuils de la politique de blocage |
-| `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), puis `security_gate.py` et `upload_defectdojo.py` |
+| `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), `demo_alertes.py` (démonstration des alertes), puis `security_gate.py` et `upload_defectdojo.py` |
 | `observability/` | Prometheus, Alertmanager, blackbox, Loki, Alloy, Tempo, OTel Collector, Grafana |
 | `load-tests/k6/` | Scénarios de test de charge |
 | `docs/` | Architecture, configurations, scénario de démonstration, résultats |
@@ -76,7 +77,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | 2 | Application (Roundcube + PostgreSQL + mail de test) | ✅ |
 | 3 | Pile d'observabilité (+ reverse proxy Traefik) | ✅ |
 | 4 | Tableaux de bord (Infrastructure, Application, Sécurité) | ✅ |
-| 5 | Alertes | ⏳ |
+| 5 | Alertes (8 règles, e-mails d'alerte et de résolution) | ✅ |
 | 6 | Pipeline de sécurité | ⏳ |
 | 7 | Politique de blocage | ⏳ |
 | 8 | DAST (ZAP) | ⏳ |
