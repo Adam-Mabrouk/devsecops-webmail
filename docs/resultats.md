@@ -206,6 +206,7 @@ Remplacées en phase 7 par de vraies captures des pages publiques : voir plus ba
 | Trivy fs après correction | 0 résultat (`DS-0002` corrigé) |
 | PR #1 et PR #2 | Vertes, fusionnées (`ddcef4b`, `c216b2e`) |
 | PR #3 (secret factice) | Gate en échec (1 Critical Gitleaks), `mergeStateStatus: BLOCKED`, fermée, branche supprimée |
+| PR #4 (documentation) | Bloquée par Gitleaks : valeur du secret factice recopiée dans le rapport ; fermée, remplacée par la PR #5 |
 
 Captures 13 à 19 et liste des captures à prendre avec un compte connecté : voir [rapport.md](rapport.md#phase-7--politique-de-blocage-et-gestion-des-risques).
 

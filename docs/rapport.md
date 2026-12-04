@@ -350,7 +350,8 @@ Le secret factice reste visible dans l'historique de la PR fermée : c'est sans 
 
 - **PR #1** (phase 6) : fusionnée dès que son check a été vert sous la nouvelle protection, et non à la fin comme prévu au départ. L'onglet Security n'affiche les alertes de la branche par défaut qu'une fois `main` analysée, et la suite devait partir de `main`.
 - **PR #2** (code de la phase 7) : verte, puis fusionnée avant la démonstration, pour que celle-ci ne soit bloquée **que** par le secret.
-- **PR #4** : cette documentation.
+- **PR #4** : première version de cette documentation, **bloquée par la gate**. Le rapport recopiait la valeur complète du secret factice, et Gitleaks l'a détectée dans `docs/rapport.md`. C'est une démonstration involontaire, mais réelle : la règle s'applique aussi à la documentation et à son auteur. La PR a été fermée et sa branche supprimée, car Gitleaks analyse l'historique de toutes les branches.
+- **PR #5** : version corrigée (valeur non recopiée), sans ce commit dans son historique.
 
 #### Captures
 
@@ -395,4 +396,5 @@ Captures à prendre avec un compte connecté (pages réservées au propriétaire
 | Après le passage d'Apache sur 8080, Traefik répondait 503 | `watch: true` ne détecte pas la modification d'un fichier monté depuis Windows : `docker compose restart traefik` après un changement de `dynamic.yml` |
 | Le volume `roundcube-temp` devait rester accessible en écriture sans root | Dossier créé dans l'image et attribué à `www-data` (un volume neuf hérite du propriétaire) |
 | Job Summary, onglet Security et bloc de fusion invisibles sans connexion | Vraies captures pour les pages publiques ; reconstitution marquée pour le Job Summary ; liste des captures à prendre soi-même |
+| PR de documentation #4 bloquée : la valeur du secret factice était recopiée dans le rapport | Valeur retirée ; nouvelle branche sans le commit fautif (corriger dans un commit suivant ne suffit pas, l'historique est analysé), PR #4 fermée et branche supprimée |
 | Avertissement Medium permanent (194 CVE Medium sans correctif) | Conservé volontairement : la matrice dit « avertir ». Le faire taire demanderait une exception par CVE, ce qui diluerait le registre |
