@@ -15,6 +15,14 @@ Pour chaque profil :
      taux d'erreur, CPU et RAM max de Roundcube, PostgreSQL, Traefik et GreenMail,
      alertes déclenchées ; pour stress et pic, les mêmes mesures palier par palier et le
      point de rupture. Résultat : <testid>-analyse.json et .md (même dossier).
+     S'y ajoutent, lus dans les journaux des conteneurs (docker logs) : les refus de
+     connexion de PostgreSQL (« too many clients ») et les OutOfMemoryError de GreenMail.
+
+Option --vider-paliers (stress) : au début de chaque palier, la boîte de test est allégée
+(INBOX réduite aux 100 e-mails les plus récents, Sent vidé), pour que la taille de la boîte
+ne s'ajoute pas à la charge (phase 10, optimisation). Les 100 plus récents sont gardés : la
+liste affichée par Roundcube (page 1, 50 e-mails) n'en contient pas d'autres, un VU ne tente
+donc jamais d'ouvrir un e-mail qui vient d'être supprimé.
 
 Bibliothèque standard uniquement.
 """
@@ -27,8 +35,10 @@ import json
 import math
 import os
 import smtplib
+import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -115,19 +125,65 @@ def reinitialiser_boite(env: dict[str, str]) -> None:
     journal(f"boîte {adresse} réinitialisée ({supprimes} e-mail(s) supprimé(s), 1 déposé)")
 
 
+def alleger_boite(env: dict[str, str], garder: int = 100) -> None:
+    """INBOX réduite aux `garder` e-mails les plus récents, Sent vidé (par lots de 200)."""
+    adresse = f"{env['TEST_USER_LOGIN']}@{env['MAIL_DOMAIN']}"
+    debut, supprimes = time.monotonic(), {"INBOX": 0, "Sent": 0}
+    for _ in range(20):
+        try:
+            with imaplib.IMAP4("127.0.0.1", 3143, timeout=30) as imap:
+                imap.login(adresse, env["TEST_USER_PASSWORD"])
+                restants = 0
+                for dossier, a_garder in (("INBOX", garder), ("Sent", 0)):
+                    if imap.select(dossier)[0] != "OK":
+                        continue
+                    _, ids = imap.search(None, "ALL")
+                    trop = len(ids[0].split()) - a_garder
+                    if trop > 0:
+                        lot = min(trop, 200)      # les plus anciens d'abord (numéros 1 à lot)
+                        imap.store(f"1:{lot}", "+FLAGS", "\\Deleted")
+                        imap.expunge()
+                        supprimes[dossier] += lot
+                        restants += trop - lot
+                if not restants:
+                    break
+        except (imaplib.IMAP4.error, imaplib.IMAP4.abort, OSError) as exc:
+            journal(f"IMAP (allègement) : {exc}, nouvel essai")
+            time.sleep(2)
+    journal(f"boîte allégée en {time.monotonic() - debut:.1f} s : {supprimes['INBOX']} e-mail(s) supprimé(s) "
+            f"dans INBOX, {supprimes['Sent']} dans Sent")
+
+
+def secondes_k6(ligne: str) -> float | None:
+    """Temps écoulé du scénario dans une ligne « running (1m02.0s), … » de k6."""
+    m = re.match(r"running \((?:(\d+)h)?(?:(\d+)m)?([\d.]+)s\)", ligne)
+    if not m:
+        return None
+    h, mn, s = m.groups()
+    return int(h or 0) * 3600 + int(mn or 0) * 60 + float(s)
+
+
 # --------------------------------------------------------------- lancement k6
-def lancer(profil: str) -> str:
+def lancer(profil: str, env: dict[str, str] | None = None) -> str:
     testid = f"{profil}-{dt.datetime.now(dt.timezone.utc):%Y%m%d-%H%M%S}"
     RESULTATS.mkdir(parents=True, exist_ok=True)
     sortie = RESULTATS / f"{testid}.txt"
     cmd = ["docker", "compose", "-f", str(RACINE / "docker-compose.observability.yml"), "run", "--rm",
            "-e", f"PROFIL={profil}", "-e", f"TESTID={testid}", "-e", "K6_NO_COLOR=true", "k6"]
     journal(f"k6 : profil {profil}, testid {testid}")
+    # Début de chaque palier (secondes depuis le début du scénario), sauf le premier :
+    # la boîte vient d'être réinitialisée.
+    debuts_paliers = [a - 60 for _, a, _ in PALIERS.get(profil, [])][1:] if env else []
     with sortie.open("w", encoding="utf-8", newline="\n") as f:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 encoding="utf-8", errors="replace", cwd=RACINE)
         garder = True
         for ligne in proc.stdout:
+            ecoule = secondes_k6(ligne) if debuts_paliers else None
+            if ecoule is not None and ecoule >= debuts_paliers[0]:
+                debuts_paliers.pop(0)
+                # Dans un fil séparé : la lecture de la sortie de k6 ne doit pas attendre.
+                threading.Thread(target=alleger_boite, args=(env,), daemon=True).start()
             # Barre de progression : deux lignes par seconde (« running (…) » puis
             # « <profil> [ xx% ] ») ; on n'en garde qu'une paire toutes les 30 s.
             if ligne.startswith("running ("):
@@ -244,6 +300,30 @@ def alertes(debut: float, fin: float) -> list[dict]:
     return sorted(vues, key=lambda a: (a["alerte"], a["detail"]))
 
 
+def erreurs_journaux(debut: float, fin: float) -> dict[str, list[float]]:
+    """Horodatages des refus « too many clients » (PostgreSQL) et des OutOfMemoryError
+    (GreenMail) entre debut et fin, lus par docker logs (le conteneur doit être le même que
+    pendant le test : une recréation efface ses journaux)."""
+    motifs = {"too_many_clients": ("db", "too many clients"), "oom_greenmail": ("mailserver", "OutOfMemoryError")}
+    res: dict[str, list[float]] = {}
+    for cle, (service, motif) in motifs.items():
+        conteneur = subprocess.run(["docker", "compose", "-f", str(RACINE / "docker-compose.app.yml"), "ps", "-aq",
+                                    service], capture_output=True, text=True, cwd=RACINE).stdout.strip()
+        if not conteneur:
+            continue
+        proc = subprocess.run(["docker", "logs", "-t", "--since", f"{debut:.0f}", "--until", f"{fin + 30:.0f}",
+                               conteneur], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        instants = []
+        for ligne in (proc.stdout + proc.stderr).splitlines():
+            if motif in ligne:
+                try:
+                    instants.append(dt.datetime.fromisoformat(ligne.split(" ", 1)[0][:26] + "+00:00").timestamp())
+                except ValueError:
+                    pass
+        res[cle] = instants
+    return res
+
+
 def resume_k6(testid: str) -> dict:
     chemin = RESULTATS / f"{testid}.json"
     if not chemin.exists():
@@ -279,11 +359,16 @@ def analyser(testid: str) -> dict:
         "alertes": alertes(debut, fin),
         "paliers": [],
     }
+    journaux = erreurs_journaux(debut, fin)
+    analyse["journaux"] = {k: len(v) for k, v in journaux.items()}
     for nom, a, b in PALIERS.get(profil, []):
         if debut + b > fin + 10:
             break
         t = debut + b
         p = {"palier": nom, **mesures_k6(testid, t, b - a), "ressources": ressources(t, b - a)}
+        # Journaux : sur tout le palier (montée comprise), pour ne rien perdre entre deux paliers.
+        p["journaux"] = {k: sum(1 for x in v if t - 120 <= x < t) if profil == "stress" else
+                         sum(1 for x in v if debut + a <= x < t) for k, v in journaux.items()}
         p["slo_respecte"] = (p["p95"] is not None and p["p95"] < SLO_P95
                              and (p["erreurs_http"] or 0) < SLO_ERREURS and not p["echecs_fonctionnels"])
         analyse["paliers"].append(p)
@@ -324,19 +409,23 @@ def markdown(a: dict) -> str:
         r = a["ressources"].get(nom, {})
         l.append(f"| {libelle} | {r.get('cpu_max', 0):.0f} % | {mio(r.get('ram_max'))} | {mio(r.get('ram_limite'))} | "
                  f"{r.get('processus_max', 0):.0f} | {r.get('oom', 0):.0f} |")
+    j = a.get("journaux", {})
+    l += ["", f"Journaux : {j.get('too_many_clients', '—')} refus « too many clients » (PostgreSQL), "
+              f"{j.get('oom_greenmail', '—')} OutOfMemoryError (GreenMail)"]
     l += ["", "Alertes déclenchées : " + (", ".join(f"{x['alerte']} ({x['detail']})" for x in a["alertes"])
                                          or "aucune")]
     if a["paliers"]:
         l += ["", "| Palier | VU | Req/s | p50 | p95 | p99 | Erreurs HTTP | Échecs fonct. | CPU Roundcube | RAM Roundcube "
-                  "| CPU PostgreSQL | CPU GreenMail | Processus Roundcube | SLO |",
-              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+                  "| CPU PostgreSQL | CPU GreenMail | RAM GreenMail | Processus Roundcube | « too many clients » | SLO |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
         for p in a["paliers"]:
             r = p["ressources"]
             l.append(f"| {p['palier']} | {p['vus_max'] or 0:.0f} | {p['requetes_s']:.1f} | {ms(p['p50'])} | "
                      f"{ms(p['p95'])} | {ms(p['p99'])} | {pct(p['erreurs_http'])} | {p['echecs_fonctionnels'] or 0:.0f} | "
                      f"{r['roundcube'].get('cpu_max', 0):.0f} % | {mio(r['roundcube'].get('ram_max'))} | "
                      f"{r['db'].get('cpu_max', 0):.0f} % | {r['mailserver'].get('cpu_max', 0):.0f} % | "
-                     f"{r['roundcube'].get('processus_max', 0):.0f} | {'✅' if p['slo_respecte'] else '❌'} |")
+                     f"{mio(r['mailserver'].get('ram_max'))} | {r['roundcube'].get('processus_max', 0):.0f} | "
+                     f"{p.get('journaux', {}).get('too_many_clients', '—')} | {'✅' if p['slo_respecte'] else '❌'} |")
         l += ["", f"Premier palier hors objectifs (p95 ≥ 800 ms ou erreurs ≥ 1 %) : "
                   f"{a['premier_palier_hors_slo'] or 'aucun'}"]
     return "\n".join(l) + "\n"
@@ -346,6 +435,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("profils", nargs="*", choices=["smoke", "charge", "stress", "pic"], help="profils à lancer")
     p.add_argument("--analyser", metavar="TESTID", nargs="+", help="analyser des exécutions déjà faites")
+    p.add_argument("--vider-paliers", action="store_true",
+                   help="stress : alléger la boîte de test au début de chaque palier")
     p.add_argument("--pause", type=int, default=180,
                    help="pause entre deux profils (s), le temps que les ressources redescendent")
     a = p.parse_args()
@@ -363,7 +454,7 @@ def main() -> None:
             journal(f"pause de {a.pause} s")
             time.sleep(a.pause)
         reinitialiser_boite(env)
-        testid = lancer(profil)
+        testid = lancer(profil, env if a.vider_paliers else None)
         time.sleep(15)             # dernier envoi remote write + relevé cAdvisor
         analyser(testid)
 
