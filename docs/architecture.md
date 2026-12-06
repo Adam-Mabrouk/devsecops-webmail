@@ -235,3 +235,4 @@ flowchart LR
 - **Par Traefik** (`http://traefik`) : le test passe par le même chemin qu'un utilisateur, donc par les métriques, les traces et les logs d'accès.
 - **Checks fonctionnels obligatoires** (`checks > 99 %`) : Roundcube renvoie ses pages d'erreur en HTTP 200 ; un test fondé sur les seuls codes HTTP ne voit pas la panne.
 - **Sondes applicatives** (`imap_capability`, `smtp_ehlo`) plutôt que des sondes TCP : un port ouvert ne prouve pas que le service répond (constaté pendant le stress).
+- **Sonde de contenu** (`http_webmail_contenu`) plutôt qu'un simple code HTTP : Roundcube renvoie sa page d'erreur de base de données en HTTP 200 ; la sonde exige le formulaire de connexion.

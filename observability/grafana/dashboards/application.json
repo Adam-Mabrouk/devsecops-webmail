@@ -534,7 +534,7 @@
       "type": "stat",
       "id": 8,
       "title": "Disponibilité du webmail (période)",
-      "description": "Part des sondes HTTP réussies sur le parcours utilisateur (via Traefik) sur la période affichée.",
+      "description": "Part des sondes réussies sur la page de connexion (via Traefik) sur la période affichée. La sonde exige le formulaire de connexion : une page d'erreur renvoyée en HTTP 200 (base de données saturée) compte comme une indisponibilité (phase 10).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -552,7 +552,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "100 * avg(avg_over_time(probe_success{instance=\"http://traefik:80/\"}[$__range]))",
+          "expr": "100 * avg(avg_over_time(probe_success{job=\"blackbox-webmail-contenu\"}[$__range]))",
           "legendFormat": "",
           "instant": true,
           "range": false

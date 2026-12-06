@@ -53,6 +53,17 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox-exporter:9115
 
+  # Contenu de la page de connexion (phase 10) : la sonde ci-dessus ne voit que le code HTTP,
+  # or Roundcube renvoie ses pages d'erreur (base de données saturée) en HTTP 200.
+  - job_name: blackbox-webmail-contenu
+    metrics_path: /probe
+    params:
+      module: [http_webmail_contenu]
+    static_configs:
+      - targets: ["http://traefik:80/?_task=login"]
+        labels: {cible: "Webmail (page de connexion fonctionnelle)"}
+    relabel_configs: *blackbox_relabel
+
   - job_name: blackbox-tcp
     metrics_path: /probe
     params:

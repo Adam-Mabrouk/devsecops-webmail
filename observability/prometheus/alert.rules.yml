@@ -33,6 +33,27 @@ groups:
             Vérifier l'état des conteneurs traefik et roundcube (docker compose -f docker-compose.app.yml ps).
           dashboard: http://127.0.0.1:3000/d/dsw-application
 
+      - alert: WebmailPageErreur
+        # Phase 10 (optimisation) : angle mort révélé par le stress. PostgreSQL saturé, Roundcube
+        # renvoie une page d'erreur en HTTP 200 ; WebmailIndisponible (code HTTP seul) et
+        # TauxErreurs5xxEleve (0 % de 5xx) ne voyaient rien. La sonde blackbox-webmail-contenu
+        # exige le formulaire de connexion et l'absence des textes d'erreur de Roundcube.
+        # Délai d'1 min : un échec isolé (une sonde toutes les 15 s) n'alerte pas.
+        expr: probe_success{job="blackbox-webmail-contenu"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          domaine: application
+          service: webmail
+        annotations:
+          titre: Webmail en erreur (page de connexion inutilisable)
+          resume: "La sonde « {{ $labels.cible }} » échoue depuis plus d'une minute : le webmail répond, mais sans formulaire de connexion."
+          description: >-
+            Roundcube renvoie une page d'erreur (souvent en HTTP 200, invisible pour la sonde HTTP et le taux de 5xx).
+            Cause la plus fréquente : base de données saturée ou injoignable. Chercher « too many clients » dans les
+            logs de db et « DB Error » dans ceux de roundcube (Loki).
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
       - alert: ServeurMailIndisponible
         # Phase 10 : sans IMAP, plus aucune connexion au webmail n'aboutit, alors que la page de
         # connexion (sonde WebmailIndisponible) s'affiche toujours. Sondes applicatives
