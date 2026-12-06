@@ -26,9 +26,9 @@ modules:
       preferred_ip_protocol: ip4
       query_response:
         - expect: "^\\* OK"
-        - send: "a1 CAPABILITY"
+        - send: "a1 CAPABILITY\r"   # blackbox ajoute \n : ligne terminée par CRLF (RFC 3501)
         - expect: "^a1 OK"
-        - send: "a2 LOGOUT"
+        - send: "a2 LOGOUT\r"
 
   # Même principe pour SMTP : accueil 220, puis réponse 250 à EHLO.
   smtp_ehlo:
@@ -38,6 +38,6 @@ modules:
       preferred_ip_protocol: ip4
       query_response:
         - expect: "^220"
-        - send: "EHLO blackbox.webmail.local"
+        - send: "EHLO blackbox.webmail.local\r"   # CRLF obligatoire : GreenMail SMTP ignore une ligne en \n seul
         - expect: "^250 "
-        - send: "QUIT"
+        - send: "QUIT\r"
