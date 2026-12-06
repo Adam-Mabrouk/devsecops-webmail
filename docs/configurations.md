@@ -565,4 +565,10 @@ Avant chaque profil : veille de Windows bloquée, boîte de test vidée par lots
 
 ### Captures (`scripts/captures.py`)
 
-`--seulement k6` (37 à 42), `--seulement alerte-mail` (43, 44, pendant l'alerte `ServeurMailIndisponible`), `--seulement mail-latence` (45, après un pic).
+`--seulement k6` (37 à 42), `--seulement alerte-mail` (43, 44, pendant l'alerte `ServeurMailIndisponible`), `--seulement mail-latence` (45, après un pic). `--seulement optimisation` (46, 47, 50 : stress avant | après côte à côte, `--k6-avant TESTID`), `--seulement page-erreur --depuis <ms> --jusqua <ms>` (48, 49).
+
+### Corrections de performance (phase 10, optimisation)
+
+- `app/Dockerfile` : `MaxRequestWorkers 80` (prefork), vérifié par `grep` à la construction.
+- `docker-compose.app.yml` : `db` lancé avec `-c max_connections=100` (à modifier avec `MaxRequestWorkers`) ; `mailserver` : `JAVA_OPTS` = `-Djava.net.preferIPv4Stack=true -Xms640m -Xmx640m -XX:+UseG1GC`, `mem_limit: 1g`.
+- `scripts/test_charge.py` : option `--vider-paliers` (INBOX réduite aux 100 plus récents et Sent vidé au début de chaque palier), comptage des « too many clients » et des `OutOfMemoryError` dans `docker logs`.

@@ -417,3 +417,22 @@ Alertes déclenchées : CpuConteneurEleve (db), CpuConteneurEleve (mailserver), 
 Premier palier hors objectifs (p95 ≥ 800 ms ou erreurs ≥ 1 %) : 80 VU
 
 Journal de l'allègement de la boîte : 110, 452, 703 puis 930 e-mails supprimés dans INBOX au début des paliers 40, 60, 80 et 100 VU (0,8 à 11,4 s). Aux paliers suivants, GreenMail ne répondait plus (délais IMAP dépassés, sessions coupées) : aucun allègement n'a abouti.
+
+### Captures (optimisation)
+
+`.venv\Scripts\python scripts/captures.py --sans-trafic --seulement optimisation` (46, 47, 50) ; `--seulement page-erreur --depuis <ms> --jusqua <ms>` sur la période de l'incident provoqué (48, 49).
+
+![Avant / après : charge et réponse](captures/46-k6-avant-apres-charge-reponse.png)
+*46 — Tableau k6, avant | après : 1 065 → 3 252 e-mails envoyés ; plus d'échec avant 130 VU.*
+
+![Avant / après : effet sur la plateforme](captures/47-k6-avant-apres-plateforme.png)
+*47 — Avant | après : 153 → 86 processus Apache ; nouveau goulot : GreenMail à 706 % de CPU.*
+
+![Sonde de contenu pendant l'incident](captures/48-dashboard-application-page-erreur.png)
+*48 — PostgreSQL saturé : sonde de contenu en échec, sonde HTTP verte.*
+
+![E-mail WebmailPageErreur](captures/49-mail-alerte-page-erreur.png)
+*49 — E-mail d'alerte « Webmail en erreur (page de connexion inutilisable) » et sa résolution.*
+
+![k6 en terminal, stress après](captures/50-k6-terminal-stress-apres.png)
+*50 — Sortie de k6, stress après corrections.*
