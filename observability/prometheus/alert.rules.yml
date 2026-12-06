@@ -88,10 +88,13 @@ groups:
         # Alerte technique, jamais notifiée (route vers le récepteur « aucun ») : elle sert de
         # source à l'inhibition de ForceBruteConnexion dans Alertmanager (phase 10). Pendant le
         # stress, la panne IMAP faisait échouer les connexions (401), comptées comme des mots de
-        # passe erronés. Active dès qu'une sonde IMAP a échoué dans les 5 dernières minutes :
-        # même fenêtre que le comptage des connexions échouées (règle Loki), et sans délai, pour
-        # exister avant que ForceBruteConnexion ne soit notifiée.
-        expr: min_over_time(probe_success{job="blackbox-imap"}[5m]) == 0
+        # passe erronés. Active dès qu'une sonde IMAP a échoué dans les 7 dernières minutes, sans
+        # délai, pour exister avant que ForceBruteConnexion ne soit notifiée. 7 min et non 5 :
+        # le comptage des connexions échouées (5 min, règle Loki) reste au-dessus du seuil après
+        # le dernier échec, avec le retard de Loki (règle toutes les 30 s, ingestion, remote
+        # write) et l'intervalle de la sonde (15 s). Mesuré au premier essai avec 5 min : la
+        # source s'est résolue 20 s trop tôt, et ForceBruteConnexion est partie (00:46:19).
+        expr: min_over_time(probe_success{job="blackbox-imap"}[7m]) == 0
         for: 0m
         labels:
           severity: info
@@ -99,7 +102,7 @@ groups:
           service: mailserver
         annotations:
           titre: Échec IMAP récent (inhibition)
-          resume: "Au moins une sonde « {{ $labels.cible }} » a échoué dans les 5 dernières minutes."
+          resume: "Au moins une sonde « {{ $labels.cible }} » a échoué dans les 7 dernières minutes."
           description: >-
             Alerte d'inhibition, non notifiée : tant qu'elle est active, Alertmanager n'envoie pas
             ForceBruteConnexion, dont les échecs de connexion peuvent venir de la panne IMAP.

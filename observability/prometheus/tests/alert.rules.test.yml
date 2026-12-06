@@ -196,13 +196,13 @@ tests:
                 Vérifier le serveur mail et la base (tableau Infrastructure), puis les processus Apache.
               dashboard: http://127.0.0.1:3000/d/dsw-application
 
-  # Source de l'inhibition de ForceBruteConnexion (phase 10) : active dès un échec IMAP et
-  # pendant les 5 minutes qui suivent (fenêtre du comptage des connexions échouées), puis
-  # résolue. L'inhibition elle-même (Alertmanager) est vérifiée par scripts/verifier_inhibition.py.
+  # Source de l'inhibition de ForceBruteConnexion (phase 10) : active dès un échec IMAP (à 1 min)
+  # et pendant les 7 minutes qui suivent (fenêtre du comptage des connexions échouées + retard
+  # de Loki) : encore active à 7 min 30, résolue à 8 min 15. L'inhibition elle-même (Alertmanager) est vérifiée par scripts/verifier_inhibition.py.
   - interval: 15s
     input_series:
       - series: 'probe_success{job="blackbox-imap", cible="IMAP (GreenMail)", instance="mailserver:3143"}'
-        values: "1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+        values: "1 1 1 1 0 1+0x40"
     alert_rule_test:
       - eval_time: 45s
         alertname: ImapEnEchecRecent
@@ -214,12 +214,24 @@ tests:
                          cible: "IMAP (GreenMail)", instance: "mailserver:3143"}
             exp_annotations:
               titre: Échec IMAP récent (inhibition)
-              resume: "Au moins une sonde « IMAP (GreenMail) » a échoué dans les 5 dernières minutes."
+              resume: "Au moins une sonde « IMAP (GreenMail) » a échoué dans les 7 dernières minutes."
               description: >-
                 Alerte d'inhibition, non notifiée : tant qu'elle est active, Alertmanager n'envoie pas
                 ForceBruteConnexion, dont les échecs de connexion peuvent venir de la panne IMAP.
               dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
-      - eval_time: 7m
+      - eval_time: 7m30s
+        alertname: ImapEnEchecRecent
+        exp_alerts:
+          - exp_labels: {severity: info, domaine: application, service: mailserver, job: blackbox-imap,
+                         cible: "IMAP (GreenMail)", instance: "mailserver:3143"}
+            exp_annotations:
+              titre: Échec IMAP récent (inhibition)
+              resume: "Au moins une sonde « IMAP (GreenMail) » a échoué dans les 7 dernières minutes."
+              description: >-
+                Alerte d'inhibition, non notifiée : tant qu'elle est active, Alertmanager n'envoie pas
+                ForceBruteConnexion, dont les échecs de connexion peuvent venir de la panne IMAP.
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+      - eval_time: 8m15s
         alertname: ImapEnEchecRecent
         exp_alerts: []
 
