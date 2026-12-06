@@ -366,7 +366,7 @@
       "type": "stat",
       "id": 5,
       "title": "Services applicatifs (sondes blackbox)",
-      "description": "HTTP : Traefik, Roundcube, Loki, Tempo. TCP : SMTP (3025), IMAP (3143), PostgreSQL (5432).",
+      "description": "HTTP : Traefik, Roundcube, Loki, Tempo. IMAP et SMTP : une commande doit aboutir (CAPABILITY, EHLO), pas seulement la connexion TCP (phase 10). TCP : PostgreSQL (5432).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1541,8 +1541,339 @@
       }
     },
     {
-      "type": "bargauge",
+      "type": "row",
       "id": 22,
+      "title": "Parcours web pendant les tests de charge (k6)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 54,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "id": 23,
+      "title": "CPU des conteneurs du parcours web (+ VU k6)",
+      "description": "100 % = un cœur. L'alerte CpuConteneurEleve se déclenche au-delà de 80 % pendant 2 min.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 55,
+        "w": 12,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (container_label_com_docker_compose_service) (rate(container_cpu_usage_seconds_total{container_label_com_docker_compose_service=~\"roundcube|db|traefik|mailserver\"}[$__rate_interval])) * 100",
+          "legendFormat": "{{container_label_com_docker_compose_service}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "Z",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(k6_vus{testid!=\"\"})",
+          "legendFormat": "VU k6",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "VU k6"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "VU k6"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "transformations": [
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^roundcube$",
+            "renamePattern": "Roundcube"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^db$",
+            "renamePattern": "PostgreSQL"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^traefik$",
+            "renamePattern": "Traefik"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^mailserver$",
+            "renamePattern": "GreenMail"
+          }
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 24,
+      "title": "Mémoire en % de la limite (+ VU k6)",
+      "description": "Working set / mem_limit. L'alerte MemoireConteneurElevee se déclenche au-delà de 85 %.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 55,
+        "w": 12,
+        "h": 12
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * sum by (container_label_com_docker_compose_service) (container_memory_working_set_bytes{container_label_com_docker_compose_service=~\"roundcube|db|traefik|mailserver\"}) / max by (container_label_com_docker_compose_service) (container_spec_memory_limit_bytes{container_label_com_docker_compose_service=~\"roundcube|db|traefik|mailserver\"} > 0)",
+          "legendFormat": "{{container_label_com_docker_compose_service}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "Z",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(k6_vus{testid!=\"\"})",
+          "legendFormat": "VU k6",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "VU k6"
+            },
+            "properties": [
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "VU k6"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "transformations": [
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^roundcube$",
+            "renamePattern": "Roundcube"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^db$",
+            "renamePattern": "PostgreSQL"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^traefik$",
+            "renamePattern": "Traefik"
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^mailserver$",
+            "renamePattern": "GreenMail"
+          }
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "id": 25,
+      "title": "Mémoire actuelle",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 67,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "bargauge",
+      "id": 26,
       "title": "Mémoire actuelle par conteneur",
       "description": "",
       "datasource": {
@@ -1551,7 +1882,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 54,
+        "y": 68,
         "w": 24,
         "h": 11
       },

@@ -1,5 +1,8 @@
 # Pipeline DAST (phase 8) : déploie la pile applicative dans le runner, l'attaque avec
 # OWASP ZAP (baseline passif + scan authentifié), puis applique la politique.
+# Phase 10 : un second job déploie la pile de son côté et lance le test de charge k6
+# « smoke » (1 VU, 1 min) : le parcours utilisateur complet doit fonctionner et tenir
+# les objectifs (p95 < 800 ms, erreurs < 1 %), sinon le job échoue.
 #
 # Déclencheurs :
 #  - après une exécution RÉUSSIE de « Sécurité » sur main (workflow_run) : on n'attaque
@@ -7,7 +10,7 @@
 #    de « Sécurité » déclenche donc aussi un DAST hebdomadaire ;
 #  - sur pull request vers main ; manuellement (workflow_dispatch).
 #
-# Épinglage : actions par SHA, image ZAP par version + empreinte sha256.
+# Épinglage : actions par SHA, images ZAP et k6 par version + empreinte sha256.
 name: Déploiement et DAST
 
 on:
@@ -28,6 +31,7 @@ concurrency:
 
 env:
   ZAP_IMAGE: "zaproxy/zap-stable:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
+  K6_IMAGE: "grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276"
   # Commit analysé : celui de l'exécution « Sécurité » qui a réussi (workflow_run), sinon
   # celui de l'événement. Pour une PR, c'est le commit de fusion (comme security.yml) : ce qui
   # sera réellement sur main, et le commit attendu par Code Scanning pour le check « ZAP ».
@@ -51,20 +55,10 @@ jobs:
 
       - name: Fichier .env éphémère (secrets aléatoires, jamais publiés)
         run: |
-          cp .env.example .env
-          des_key=$(openssl rand -hex 12)            # 24 caractères
-          pg=$(openssl rand -hex 16); test_pw=$(openssl rand -hex 12); alert_pw=$(openssl rand -hex 12)
-          for v in "$des_key" "$pg" "$test_pw" "$alert_pw"; do echo "::add-mask::$v"; done
-          # Remplacement « variable=valeur » par une fonction : écrire le nom de la clé DES
-          # suivi de « = » dans ce fichier déclencherait la règle Gitleaks roundcube-des-key.
-          definir() { sed -i "s|^$1=.*|$1=$2|" .env; }
-          definir POSTGRES_PASSWORD "$pg"
-          definir ROUNDCUBEMAIL_DES_KEY "$des_key"
-          definir TEST_USER_PASSWORD "$test_pw"
-          definir ALERT_MAILBOX_PASSWORD "$alert_pw"
+          bash scripts/env_ephemere.sh
           {
             echo "ZAP_UTILISATEUR=$(grep ^TEST_USER_LOGIN= .env | cut -d= -f2)@$(grep ^MAIL_DOMAIN= .env | cut -d= -f2)"
-            echo "ZAP_MOT_DE_PASSE=$test_pw"   # masqué ci-dessus, lu par zap_session.py
+            echo "ZAP_MOT_DE_PASSE=$(grep ^TEST_USER_PASSWORD= .env | cut -d= -f2)"   # masqué par le script
           } >> "$GITHUB_ENV"
 
       - name: Déploiement de la pile applicative (Traefik, Roundcube, PostgreSQL, GreenMail)
@@ -198,3 +192,70 @@ jobs:
           path: reports/gate/
           if-no-files-found: warn
           retention-days: 30
+
+  k6-smoke:
+    name: Test de charge k6 (smoke)
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Récupération du code testé
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+
+      - name: Fichier .env éphémère (secrets aléatoires, jamais publiés)
+        run: bash scripts/env_ephemere.sh
+
+      - name: Déploiement de la pile applicative
+        run: |
+          docker compose -f docker-compose.app.yml up -d --build --wait --wait-timeout 300
+          curl -fsS -o /dev/null -w "Webmail : HTTP %{http_code}\n" http://localhost:8080/
+
+      - name: Téléchargement de l'image k6 (épinglée)
+        run: docker pull -q "$K6_IMAGE"
+
+      # Même scénario qu'en local (load-tests/k6/scenario.js), sans envoi vers Prometheus.
+      # Code 99 = seuils franchis (p95 ≥ 800 ms, erreurs ≥ 1 % ou checks < 99 %) : échec.
+      - name: k6, profil smoke (1 VU, 1 min)
+        run: |
+          mkdir -p reports/k6 && chmod 777 reports/k6
+          valeur() { grep "^$1=" .env | cut -d= -f2; }
+          K6_UTILISATEUR="$(valeur TEST_USER_LOGIN)@$(valeur MAIL_DOMAIN)" \
+          K6_MOT_DE_PASSE="$(valeur TEST_USER_PASSWORD)" \
+          docker run --rm --network webmail-net \
+            -v "$PWD/load-tests/k6:/scripts:ro" -v "$PWD/reports/k6:/results" \
+            -e PROFIL=smoke -e CIBLE=http://traefik -e K6_UTILISATEUR -e K6_MOT_DE_PASSE \
+            -e K6_NO_USAGE_REPORT=true -e K6_NO_COLOR=true \
+            "$K6_IMAGE" run --quiet --tag testid=smoke-ci \
+            --summary-export /results/k6-smoke.json /scripts/scenario.js | tee reports/k6/k6-smoke.txt
+
+      - name: Résumé du test (Job Summary)
+        if: ${{ always() }}
+        run: |
+          f=reports/k6/k6-smoke.json
+          [ -f "$f" ] || { echo "Résumé k6 absent" >> "$GITHUB_STEP_SUMMARY"; exit 0; }
+          jq -r '.metrics as $m |
+            def etat(t): if (t | to_entries | map(.value) | any) then "❌" else "✅" end;
+            "## Test de charge k6 (smoke)\n",
+            "| Mesure | Valeur | Objectif | Respecté |", "|---|---:|---|:---:|",
+            "| Requêtes | \($m.http_reqs.count) (\($m.http_reqs.rate * 100 | round / 100) /s) | | |",
+            "| Latence p50 / p95 / p99 | \($m.http_req_duration.med | round) / \($m.http_req_duration["p(95)"] | round) / \($m.http_req_duration["p(99)"] | round) ms | p95 < 800 ms | \(etat($m.http_req_duration.thresholds)) |",
+            "| Erreurs HTTP | \($m.http_req_failed.value * 10000 | round / 100) % | < 1 % | \(etat($m.http_req_failed.thresholds)) |",
+            "| Checks réussis | \($m.checks.passes) / \($m.checks.passes + $m.checks.fails) | > 99 % | \(etat($m.checks.thresholds)) |",
+            "| Parcours complets / e-mails envoyés | \($m.iterations.count) / \($m.webmail_emails_envoyes.count // 0) | | |"' \
+            "$f" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publication du résultat k6
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k6-smoke
+          path: reports/k6/
+          retention-days: 30
+
+      - name: Arrêt de la pile
+        if: ${{ always() }}
+        run: docker compose -f docker-compose.app.yml down -v

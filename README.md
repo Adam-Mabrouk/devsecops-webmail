@@ -44,6 +44,15 @@ docker compose -f docker-compose.security.yml up -d security-exporter
 python scripts/sync_defectdojo.py                  # importe les rapports des dernières exécutions sur main
 ```
 
+### Tests de charge (k6)
+
+```powershell
+python scripts/test_charge.py smoke          # ou charge, stress, pic (plusieurs possibles à la suite)
+python scripts/test_charge.py --analyser <testid>   # tableau des résultats, global et par palier
+```
+
+k6 tourne dans un conteneur (`grafana/k6`) et envoie ses métriques à Prometheus : tableau de bord Grafana « Tests de charge k6 ». Après un stress, GreenMail peut rester à court de mémoire (alerte `ServeurMailIndisponible`) : `docker compose -f docker-compose.app.yml restart mailserver`.
+
 | Interface | URL | Identifiants |
 |---|---|---|
 | Webmail Roundcube (via Traefik) | http://localhost:8080 | `<TEST_USER_LOGIN>@<MAIL_DOMAIN>` / `<TEST_USER_PASSWORD>` (`.env`) |
@@ -88,7 +97,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | 7 | Politique de blocage (protection de `main`, risques acceptés, image non-root) | ✅ |
 | 8 | DAST (ZAP baseline + scan authentifié, CSP, cookies SameSite) | ✅ |
 | 9 | DefectDojo (import des rapports, exporter Prometheus, dashboard Sécurité, alertes vulnérabilité critique et exception qui expire) | ✅ |
-| 10 | Tests de charge (k6) | ⏳ |
+| 10 | Tests de charge (k6 : 4 profils, remote write Prometheus, tableau de bord, smoke en CI ; sondes IMAP/SMTP applicatives) | ✅ |
 | 11 | Scénario de démonstration | ⏳ |
 | 12 | Documentation finale | ⏳ |
 

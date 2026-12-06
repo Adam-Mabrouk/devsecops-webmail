@@ -44,7 +44,8 @@ flowchart LR
 | Logs | Loki 3.7.11, Grafana Alloy v1.22.0, docker-socket-proxy v0.4.2 (lecture seule) |
 | Traces | OpenTelemetry Collector 0.166.0, Tempo 2.10.10 |
 | Visualisation et alertes | Grafana 13.3.2, Alertmanager v0.35.1 |
-| CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0 (phase 6), OWASP ZAP 2.17.1 (phase 8) ; k6 (phase suivante) |
+| CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0 (phase 6), OWASP ZAP 2.17.1 (phase 8) |
+| Tests de charge | k6 2.4.0, en conteneur, métriques vers Prometheus par remote write (phase 10) |
 | Gestion des vulnérabilités | DefectDojo 3.5.400 (PostgreSQL 18.6, Valkey 9.1.2), security-exporter 1.0.0 (Python 3.13.18) (phase 9) |
 
 ## 3. Déroulement par phase
@@ -685,3 +686,178 @@ Entre le push et l'e-mail, il s'écoule un peu plus de 4 minutes, dont 2 minutes
 | Semgrep : analyse XML non sûre dans le script d'import | Lecture du rapport JSON (voir la démonstration) |
 
 **Limites** : l'import n'est pas automatique. Il est lancé à la main ou par une tâche planifiée locale : un runner GitHub ne peut pas joindre un DefectDojo publié sur `127.0.0.1`, et ouvrir DefectDojo sur Internet pour cela serait un risque disproportionné. Autres limites : le compte de l'exporter peut modifier des vulnérabilités (voir plus haut), et l'API GitHub sans jeton plafonne à 60 requêtes par heure.
+
+### Phase 10 — Tests de charge (k6)
+
+**Objectif** : mesurer ce que le webmail supporte avec un parcours utilisateur réaliste, trouver le point de rupture et son origine, et vérifier que la plateforme d'observabilité voit et signale la dégradation.
+
+```mermaid
+flowchart LR
+    k6[k6 2.4.0<br/>conteneur, webmail-net] -->|parcours HTTP| tr[Traefik] --> rc[Roundcube] --> pg[(PostgreSQL)]
+    rc -->|IMAP / SMTP| gm[GreenMail]
+    k6 -->|remote write<br/>histogrammes natifs| prom[(Prometheus)]
+    tr & cad[cAdvisor] --> prom
+    prom --> graf[Grafana<br/>Tests de charge k6] & am[Alertmanager] -->|e-mail| gm
+    ci[deploy-dast.yml] -->|profil smoke| k6
+```
+
+#### 1. Scénario (`load-tests/k6/scenario.js`)
+
+Une itération = un utilisateur virtuel (VU) qui fait ce que fait un navigateur :
+
+| Étape | Requête | Contrôle (check) |
+|---|---|---|
+| 1 | `GET /?_task=login`, lecture du jeton CSRF `_token` | page 200 avec le formulaire |
+| 2 | `POST` de connexion (`_token`, `_user`, `_pass`) | boîte de réception (lien de déconnexion), lecture du `request_token` de la session |
+| 3 | liste de la boîte en AJAX (`_action=list&_remote=1`, en-tête `X-Roundcube-Request`) | réponse JSON |
+| 4 | ouverture d'un e-mail choisi au hasard | corps du message affiché |
+| 5 | rédaction (`_action=compose` → identifiant `_id`), puis envoi d'un e-mail à soi-même | « sent_successfully » |
+| 6 | déconnexion (`_task=logout&_token=…`) | retour à la page de connexion |
+
+- Temps de réflexion d'1 s entre deux actions (2 s pour écrire l'e-mail) : environ 10 requêtes et 9 s par parcours.
+- **Seuils** : `http_req_duration p(95) < 800 ms`, `http_req_failed < 1 %`, et `checks > 99 %`. Ce dernier seuil a été ajouté parce qu'une page d'erreur renvoyée en HTTP 200 n'est pas une « erreur HTTP » (voir les résultats).
+- Les échecs fonctionnels sont comptés par étape (`webmail_echecs_fonctionnels{etape}`) : un compteur peut être mesuré palier par palier, alors que le taux `checks` de k6 est cumulé.
+- Label `testid` (`profil-AAAAMMJJ-HHMMSS`) sur toutes les métriques ; pas de label `url` (il contient l'UID du message : une série par e-mail dans Prometheus).
+- Identifiants lus dans l'environnement, jamais dans le script.
+
+| Profil | Charge |
+|---|---|
+| `smoke` | 1 VU pendant 1 min |
+| `charge` | montée à 20 VU en 1 min, palier de 3 min, descente en 1 min |
+| `stress` | paliers de 2 min (30 s de montée + 90 s de palier) à 20, 40, 60, 80, 100, 130, 160 et 200 VU |
+| `pic` | 5 VU, puis 150 VU en 10 s pendant 1 min, puis retour à 5 VU |
+
+#### 2. Exécution et collecte
+
+- **k6 2.4.0** (`grafana/k6`, épinglé par version et empreinte), service `k6` de `docker-compose.observability.yml` sous le profil compose `charge` : il ne démarre jamais avec `up`. Il vise `http://traefik` sur `webmail-net`, comme un utilisateur.
+- **Remote write** : le récepteur de Prometheus était déjà activé pour Tempo (`--web.enable-remote-write-receiver`). k6 envoie ses latences en **histogrammes natifs** (`K6_FEATURES=native-histograms`), qui permettent de calculer p50/p95/p99 sur n'importe quelle fenêtre. Avec les simples statistiques de tendance de k6, les quantiles seraient cumulés depuis le début du test. Limite : la sortie `experimental-prometheus-rw` est dépréciée dans k6 2.x (retrait prévu en v3, au profit d'OpenTelemetry ; notre OTel Collector pourrait alors la relayer).
+- **`scripts/test_charge.py`** : empêche la mise en veille de Windows, vide la boîte de test (IMAP) et y dépose un e-mail, lance k6, enregistre la sortie du terminal, puis calcule les résultats à partir du résumé k6 et de Prometheus. Les résultats sont calculés globalement et par palier : VU, débit, quantiles, erreurs, CPU, RAM et processus des conteneurs, alertes déclenchées.
+
+#### 3. Tableaux de bord
+
+- **« Tests de charge k6 »** (nouveau, généré) : choix de l'exécution (`testid`) ; VU max, débit, p95, erreurs HTTP, échecs fonctionnels, e-mails envoyés sur la période ; VU et débit (requêtes et parcours réussis) ; p50/p95/p99 avec la ligne d'objectif à 800 ms ; erreurs par étape ; p95 et codes de statut par étape ; latence client (k6) et serveur (Traefik) ; processus Apache ; CPU et mémoire des conteneurs du parcours, avec les VU en surimpression.
+- **Application** : rangée « Tests de charge (k6) » (requêtes Traefik et VU, p95 Traefik et p95 k6).
+- **Infrastructure** : rangée « Parcours web pendant les tests de charge » (CPU et mémoire en % de la limite de Roundcube, PostgreSQL, Traefik et GreenMail, avec les VU).
+
+#### 4. Résultats
+
+Machine : 8 cœurs, 15,5 Gio pour Docker. Limites mémoire : Roundcube 512 Mio, PostgreSQL 512 Mio, Traefik 256 Mio, GreenMail 768 Mio. Quantiles et taux d'erreur tirés du résumé k6 (toute la durée du test) ; CPU et RAM de cAdvisor (maximum sur le test, 100 % = un cœur).
+
+| | smoke | charge | stress | pic |
+|---|---:|---:|---:|---:|
+| VU max | 1 | 20 | 200 | 150 |
+| Requêtes (total) | 64 | 4 051 | 158 855 | 9 334 |
+| Requêtes/s (moyenne) | 0,9 | 13,3 | 151,3 ⚠️ | 33,5 (107,5 au pic) |
+| p50 | 212 ms | 304 ms | 124 ms ⚠️ | 333 ms |
+| p95 | 380 ms | 593 ms | 395 ms ⚠️ | **1 455 ms** |
+| p99 | 400 ms | 1 145 ms | **14 038 ms** | 2 835 ms |
+| Erreurs HTTP | 0 % | 0 % | 0,15 % ⚠️ | 0,01 % |
+| Checks réussis | 100 % | 100 % | **53,4 %** | 99,98 % |
+| Parcours complets (e-mails envoyés) | 7 | 450 | 1 059 sur 137 153 itérations | 1 037 |
+| CPU max Roundcube / PostgreSQL / Traefik | 2 / 2 / 1 % | 70 / 80 / 12 % | 209 / 195 / 50 % | 251 / 242 / 26 % |
+| RAM max Roundcube / PostgreSQL / Traefik | 98 / 38 / 52 Mio | 167 / 49 / 61 Mio | **511** / 239 / 134 Mio | **510** / 205 / 92 Mio |
+| CPU / RAM max GreenMail | 1 % / 122 Mio | 34 % / 156 Mio | **106 %** / 311 Mio | 86 % / 243 Mio |
+| Objectifs (p95 < 800 ms, erreurs < 1 %) | ✅ | ✅ | ❌ | ❌ (p95) |
+| Alertes déclenchées | aucune | aucune | `CpuConteneurEleve` (roundcube, db, mailserver), `MemoireConteneurElevee` (roundcube), `LatenceP95Elevee`, `ForceBruteConnexion` ; puis `ServeurMailIndisponible` (voir plus bas) | `LatenceP95Elevee` (e-mail reçu, capture 45) |
+
+⚠️ Les chiffres globaux du stress sont **trompeurs** : au-delà de 80 VU, la plupart des parcours échouent dès la première page, en quelques millisecondes, puis recommencent. Ces échecs rapides gonflent le débit et font baisser la médiane. Seuls les checks (53 %) et les e-mails envoyés (1 059 pour 137 153 itérations) montrent l'effondrement. D'où l'analyse par palier :
+
+| Palier (stress) | Req/s | p50 | p95 | p99 | Échecs fonctionnels | CPU Roundcube | RAM Roundcube | CPU PostgreSQL | CPU GreenMail | Processus Apache | Objectifs |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|:---:|
+| 20 VU | 18,2 | 223 ms | 377 ms | 416 ms | 0 | 30 % | 126 Mio | 36 % | 6 % | 14 | ✅ |
+| 40 VU | 36,3 | 219 ms | 390 ms | 419 ms | 0 | 51 % | 160 Mio | 55 % | 15 % | 20 | ✅ |
+| **60 VU** | **15,6** | 962 ms | **12 266 ms** | 20 080 ms | 0 | 52 % | 381 Mio | 57 % | **106 %** | 62 | ❌ |
+| 80 VU | 95,1 | 28 ms | 249 ms | 36 919 ms | 5 258 | 30 % | 510 Mio | 47 % | 102 % | 115 | ❌ |
+| 100 à 200 VU | 272 à 300 | ≈ 125 ms | ≈ 330 ms | 1 à 16 s | ≈ 15 000 par palier | 164 à 195 % | ≈ 510 Mio | ≈ 190 % | ≈ 75 % | ≈ 152 | ❌ |
+
+**Point de rupture : entre 40 et 60 VU.** À 40 VU, le webmail tient les objectifs (36 req/s, p95 = 390 ms). À 60 VU, le débit **baisse** (15,6 req/s) alors que la charge augmente, et le p95 passe à 12 s : c'est la saturation. À partir de 80 VU vient l'effondrement : les erreurs apparaissent et la majorité des parcours échouent.
+
+Le pic confirme que la capacité dépend de l'état du serveur mail. 150 VU pendant 1 minute passent sans erreur, mais avec un p95 de 1,3 s : la boîte ne contenait alors qu'une cinquantaine d'e-mails, contre près de 900 au palier de 60 VU du stress (voir ci-dessous). Après le pic, le p95 revient à 405 ms dès que la charge retombe.
+
+#### 5. Goulot d'étranglement
+
+L'enchaînement, mesuré :
+
+1. **GreenMail sature en premier.** Au palier de 60 VU, il plafonne à environ **1 cœur** (106 %) alors que la machine en a 8, et chaque requête IMAP ralentit. Cause : la JVM de GreenMail a reçu automatiquement un tas de **192 Mio** (25 % de 768 Mio) et le ramasse-miettes **Serial**, qui ne travaille que sur un seul thread (`java -XX:+PrintFlagsFinal` : `MaxHeapSize = 201326592`, `UseSerialGC = true`). GreenMail garde tous les e-mails en mémoire. Ici, tous les VU partagent la même boîte, qui reçoit un e-mail par parcours, plus sa copie dans « Envoyés ». En passant de 409 à 893 e-mails entre le début des paliers 40 et 60 VU, le tas se remplit. Le ramasse-miettes tourne alors en continu sur un cœur, avant l'`OutOfMemoryError` (92 occurrences dans les logs). Mesure complémentaire : à charge constante (20 VU), doubler la boîte (172 → 379 e-mails) ne coûte que 10 à 30 % de latence. C'est donc la saturation du tas, et non la taille de la boîte en elle-même, qui fait décrocher GreenMail.
+2. **Les requêtes s'accumulent dans Roundcube** (loi de Little : à débit égal, des requêtes plus longues font plus de requêtes simultanées). On compte 14 processus Apache à 20 VU, 62 à 60 VU, 115 à 80 VU, puis 150, le maximum (`AH00161: server reached MaxRequestWorkers`). La mémoire de Roundcube atteint **511 Mio sur 512** (alerte `MemoireConteneurElevee`).
+3. **PostgreSQL refuse les connexions.** Roundcube ouvre une connexion par requête HTTP (`db_persistent = false`). Mesuré : 23 102 connexions pour environ 25 000 requêtes réellement traitées, chacune avec un fork et une authentification SCRAM. C'est ce qui explique le CPU élevé de PostgreSQL dès 20 VU (36 à 80 %). Apache autorise **150** processus, mais PostgreSQL n'accepte que **100** connexions (`max_connections`). Au-delà : `FATAL: sorry, too many clients already`, **136 342 fois**.
+4. **Roundcube renvoie sa page d'erreur de base de données en HTTP 200.** Pour Traefik, k6 et l'alerte `TauxErreurs5xxEleve`, tout va bien : 0 % de 5xx et 0,15 % d'erreurs HTTP. La page de connexion n'a simplement plus de formulaire. Seuls les checks fonctionnels de k6 le voient. C'est la justification du seuil `checks > 99 %`.
+
+Le **premier goulot est donc GreenMail**, un serveur de test qui n'est pas fait pour la charge. Le **désaccord Apache 150 / PostgreSQL 100** transforme ensuite un ralentissement en erreurs. Traefik n'est jamais en cause : au plus 50 % d'un cœur et 134 Mio.
+
+**Pistes**, non appliquées : chacune changerait l'objet mesuré et demanderait une nouvelle campagne.
+
+| Constat | Piste |
+|---|---|
+| GreenMail (tas de 192 Mio, ramasse-miettes Serial, boîte partagée) | En production, un vrai serveur IMAP (Dovecot), qui stocke sur disque. Pour les tests : `-Xmx` et G1GC, plus de mémoire, une boîte par VU |
+| Apache 150 > PostgreSQL 100 | `MaxRequestWorkers` ≤ `max_connections` (et adapté aux 512 Mio : environ 3,4 Mio par processus mesurés), ou un pool de connexions (PgBouncer) |
+| Une connexion PostgreSQL par requête, avec SCRAM | Pool de connexions ; `db_persistent` à évaluer avec ce pool |
+| Page d'erreur en HTTP 200 | Surveillance synthétique : un parcours k6 `smoke` planifié, qui se connecte vraiment (la sonde HTTP ne charge que la page de connexion) |
+
+#### 6. Ce que le test a révélé sur la supervision : un angle mort corrigé
+
+Après le stress, le webmail était **inutilisable** : GreenMail, à court de mémoire, envoyait toujours son message d'accueil IMAP, mais fermait la session dès la première commande. Pourtant :
+
+- les sondes `tcp_connect` IMAP et SMTP restaient vertes : le port était ouvert ;
+- la sonde HTTP « Webmail (via Traefik) » restait verte, et la disponibilité affichée était de **100 %** pendant tout le stress, alors que 46 % des parcours échouaient (capture 40). Elle ne charge que la page de connexion.
+
+Corrections (testées sur l'incident lui-même, avant de redémarrer GreenMail) :
+
+- modules blackbox **`imap_capability`** (accueil `* OK`, `a1 CAPABILITY`, réponse `a1 OK`) et **`smtp_ehlo`** (accueil `220`, `EHLO`, réponse `250`), à la place de `tcp_connect` ;
+- alerte **`ServeurMailIndisponible`** (critical, 1 min), avec son test unitaire `promtool` ;
+- résultat : la sonde IMAP est passée à 0, et l'alerte s'est déclenchée à 13:01:09 (captures 43 et 44). Après `docker compose restart mailserver`, elle s'est résolue à 13:02 ; e-mails d'alerte et de résolution reçus.
+
+**Erreur de ma part, corrigée** : la première version des sondes envoyait ses commandes terminées par `\n`, alors que SMTP exige `\r\n` (CRLF). GreenMail SMTP ne répondait donc pas à `EHLO`, **même sain**. La ligne « SMTP (GreenMail) » des captures 43 et 44 est un **faux positif** de la sonde, corrigé ensuite (13:06). Seule la ligne IMAP correspond à une panne certaine, confirmée indépendamment par une session Python fermée dès `CAPABILITY`. Les journaux d'Alertmanager montrent toutefois que ses propres envois SMTP ont échoué pendant l'incident (13:01:27 à 13:01:41), avant de réussir après le redémarrage : le SMTP était donc probablement atteint lui aussi.
+
+Limite qui demeure : les e-mails d'alerte passent par ce même GreenMail. S'il tombe, l'alerte reste visible dans Grafana et Alertmanager, mais l'e-mail attend (Alertmanager réessaie). Un second canal (webhook, prévu en option) lèverait cette dépendance.
+
+#### 7. Intégration continue
+
+Job **« Test de charge k6 (smoke) »** dans `deploy-dast.yml`, en parallèle du DAST et sur les mêmes déclencheurs. Il déploie la pile applicative dans le runner et lance le même `scenario.js`, profil `smoke`, sans Prometheus. Il **échoue si un seuil est franchi** (code 99 de k6) ; tableau des mesures dans le Job Summary, artefact `k6-smoke`. La création du `.env` éphémère est désormais partagée par les deux jobs (`scripts/env_ephemere.sh`). Le job n'est pas exigé par la protection de `main` : un runner partagé a des performances variables, et le smoke vérifie surtout que le parcours **fonctionne**.
+
+Première exécution (PR #8, exécution 47648611691) : **verte en 2 min 22 s**, déploiement compris. 63 requêtes, p50 / p95 / p99 = 186 / 344 / 346 ms, 0 % d'erreurs, 55 checks sur 55, 7 parcours complets. La boîte du runner est vide au départ : la première itération n'a aucun e-mail à ouvrir, d'où 55 checks au lieu de 56.
+
+#### Captures
+
+![k6 en terminal, profil charge](captures/37-k6-terminal-charge.png)
+*Capture 37 — Sortie de k6, profil charge : seuils respectés (p95 = 593 ms, 0 % d'erreurs, 100 % des checks), 450 parcours complets. Rendu, dans une fenêtre de terminal, de la sortie réelle enregistrée par `test_charge.py`.*
+
+![k6 en terminal, profil stress](captures/38-k6-terminal-stress.png)
+*Capture 38 — Sortie de k6, profil stress : seuil `checks` franchi (53,43 %), échecs ventilés par étape (125 170 pages de connexion sans formulaire), p99 = 14 s. Les 125 664 messages d'erreur répétés sont regroupés en une ligne signalée entre crochets.*
+
+![Tableau de bord k6, stress](captures/39-dashboard-k6-stress.png)
+*Capture 39 — Tableau de bord « Tests de charge k6 » sur le stress : montée des VU par paliers, effondrement des parcours réussis et pic de latence vers 12:41 (palier de 60 VU), puis débit apparent élevé fait d'échecs rapides (« page de connexion »). En bas : Roundcube à 100 % de sa limite mémoire, 150 processus Apache.*
+
+![Application pendant le stress](captures/40-dashboard-application-stress.png)
+*Capture 40 — Tableau de bord Application sur la même période : p95 Traefik plafonnée à 10 s (dernier seuil de l'histogramme), 0 % de 5xx et disponibilité affichée à 100 %, alors que les parcours échouaient. C'est l'angle mort décrit en section 6. La sonde « Roundcube (direct) » échoue par intermittence.*
+
+![Infrastructure pendant le stress](captures/41-dashboard-infrastructure-stress.png)
+*Capture 41 — Tableau de bord Infrastructure sur le stress : hôte jusqu'à environ 85 % de CPU, Roundcube et PostgreSQL vers 200 % (2 cœurs), GreenMail plafonné à environ 100 % (1 cœur), Roundcube à 99,9 % de sa limite mémoire.*
+
+![Tableau de bord k6, pic](captures/42-dashboard-k6-pic.png)
+*Capture 42 — Profil pic : 150 VU en 10 s, p95 jusqu'à 3 s sur l'étape « liste », aucune erreur, retour à la normale après le pic ; Roundcube touche 100 % de sa limite mémoire.*
+
+![Alerte ServeurMailIndisponible](captures/43-prometheus-alerte-serveur-mail.png)
+*Capture 43 — Prometheus : alerte `ServeurMailIndisponible` en cours après le stress (GreenMail à court de mémoire). Seule la ligne IMAP est une panne avérée ; la ligne SMTP vient de l'erreur de sonde (CRLF) décrite plus haut.*
+
+![Infrastructure pendant l'incident GreenMail](captures/44-dashboard-infrastructure-serveur-mail.png)
+*Capture 44 — Tableau de bord Infrastructure pendant l'incident : sonde IMAP « DOWN » (même remarque pour SMTP), alors que les sondes HTTP du webmail sont « UP ».*
+
+![E-mail d'alerte de latence](captures/45-mail-alerte-latence-pic.png)
+*Capture 45 — E-mail « [ALERTE WARNING] Latence p95 élevée » reçu dans la boîte `alertes@` pendant le pic.*
+
+#### Difficultés
+
+| Problème | Correction |
+|---|---|
+| Premier smoke : une requête « durait » 1 h 04 (mise en veille de Windows pendant le test) | `test_charge.py` empêche la veille, comme `demo_alertes.py` en phase 5 |
+| Le label `profil` (option `tags`) n'arrive pas dans Prometheus | Le `testid` commence par le nom du profil |
+| Les taux k6 (`checks`, `http_req_failed`) arrivent en jauges cumulées, inutilisables par palier | Erreurs HTTP calculées sur `k6_http_reqs_total{expected_response="false"}`, compteur `webmail_echecs_fonctionnels` |
+| 127 000 lignes d'erreur dans la sortie du stress (`fail()` à chaque parcours interrompu) | Extraction en échec comptée, sans message |
+| Remise à zéro de la boîte impossible après le stress (GreenMail coupe un `STORE 1:*` sur plus de 1 000 messages) | Suppression par lots de 200, avec reprise ; puis redémarrage de GreenMail |
+| Le pic a dû être relancé : GreenMail était hors service après le stress | Redémarrage, puis pic sur un serveur sain |
+| Sonde SMTP en échec sur un serveur sain | Commandes terminées par CRLF (`\r`, blackbox ajoute `\n`) |
+| Alertes encore en cours avant un test, attribuées à tort à ce test | Ignorées si elles étaient déjà actives au début du test |
+| Débit et médiane du stress trompeurs (échecs rapides) | Analyse par palier, courbe « parcours réussis / s », seuil `checks` |
+
+**Limites** : un seul compte de test pour tous les VU (une boîte partagée, ce qui accentue la charge sur GreenMail) ; k6 tourne sur la même machine que la pile (37 % d'un cœur au maximum) ; une seule campagne, sans répétition. Les valeurs absolues sont donc indicatives, mais l'enchaînement des causes est mesuré.

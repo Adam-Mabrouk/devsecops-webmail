@@ -14,3 +14,30 @@ modules:
     timeout: 5s
     tcp:
       preferred_ip_protocol: ip4
+
+  # Sonde applicative IMAP (phase 10) : le test de charge a montré qu'un GreenMail à court de
+  # mémoire Java accepte toujours la connexion TCP et envoie son accueil, mais ferme la session
+  # à la première commande. tcp_connect restait vert pendant que plus personne ne pouvait se
+  # connecter au webmail. On exige donc une vraie réponse à une commande IMAP.
+  imap_capability:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4
+      query_response:
+        - expect: "^\\* OK"
+        - send: "a1 CAPABILITY\r"   # blackbox ajoute \n : ligne terminée par CRLF (RFC 3501)
+        - expect: "^a1 OK"
+        - send: "a2 LOGOUT\r"
+
+  # Même principe pour SMTP : accueil 220, puis réponse 250 à EHLO.
+  smtp_ehlo:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: ip4
+      query_response:
+        - expect: "^220"
+        - send: "EHLO blackbox.webmail.local\r"   # CRLF obligatoire : GreenMail SMTP ignore une ligne en \n seul
+        - expect: "^250 "
+        - send: "QUIT\r"

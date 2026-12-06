@@ -262,7 +262,8 @@ def infrastructure() -> Tableau:
            taille_texte=(12, 26))
     t.stat("Services applicatifs (sondes blackbox)", 10, 6,
            [cible('max by (cible) (probe_success{cible!=""})', "{{cible}}")],
-           description="HTTP : Traefik, Roundcube, Loki, Tempo. TCP : SMTP (3025), IMAP (3143), PostgreSQL (5432).",
+           description="HTTP : Traefik, Roundcube, Loki, Tempo. IMAP et SMTP : une commande doit aboutir (CAPABILITY, EHLO), "
+                       "pas seulement la connexion TCP (phase 10). TCP : PostgreSQL (5432).",
            seuils_=((None, "red"), (1, "green")), correspondances=UP_DOWN, texte="value_and_name",
            taille_texte=(12, 26))
 
@@ -318,6 +319,9 @@ def infrastructure() -> Tableau:
               cible(f"sum by ({SVC}) (rate(container_fs_writes_bytes_total{{{sel}}}[$__rate_interval]))",
                     f"{{{{{SVC}}}}} écriture", "B")],
              "Bps", legende_droite=True, surcharges=[_negatif_regex(".* écriture")])
+    t.ligne("Parcours web pendant les tests de charge (k6)")
+    panneaux_ressources_charge(t, K6_SANS_VARIABLE)
+    t.ligne("Mémoire actuelle")
     t.jauge_barres("Mémoire actuelle par conteneur", 24, 11,
                    [cible(f"sort_desc(sum by ({SVC}) (container_memory_working_set_bytes{{{sel}}}))",
                           f"{{{{{SVC}}}}}", instant=True)],
@@ -414,6 +418,19 @@ def application() -> Tableau:
              surcharges=[_couleur("Réussies", "green"), _couleur("Échouées", "red")],
              description="Extraites des logs Roundcube par Alloy (métrique loki_process_custom_roundcube_logins_total).")
     t.journaux("Connexions (logs Roundcube)", 12, 8, '{service="roundcube", event="login"}')
+
+    t.ligne("Tests de charge (k6)")
+    t.courbe("Requêtes Traefik et utilisateurs virtuels k6", 12, 8,
+             [cible(f"{total}", "Requêtes / s (Traefik)"), _vus(K6_SANS_VARIABLE)],
+             "reqps", min_=0, surcharges=[_axe_droit("VU k6")],
+             description="Pendant un test (python scripts/test_charge.py), la charge vient de k6. "
+                         "Détail : tableau « Tests de charge k6 ».")
+    p = t.courbe("Latence p95 : Traefik et client k6", 12, 8,
+                 [cible(f"histogram_quantile(0.95, sum by (le) (rate({dur}[$__rate_interval])))", "Traefik (serveur)"),
+                  cible(f"histogram_quantile(0.95, sum(rate(k6_http_req_duration_seconds{{{K6_SANS_VARIABLE}}}"
+                        "[$__rate_interval])))", "k6 (client)", "B")],
+                 "s", min_=0, description="Ligne rouge : objectif des tests de charge (p95 < 800 ms).")
+    _ligne_seuil(p, SLO_P95)
 
     t.ligne("Logs d'accès (Traefik → Loki, liens vers Tempo)")
     t.journaux("Logs d'accès", 24, 12,
@@ -557,10 +574,167 @@ def securite() -> Tableau:
     return t
 
 
+# ------------------------------------------------------------ Tests de charge
+# Métriques k6 reçues par remote write (phase 10, load-tests/k6/scenario.js) :
+#   k6_vus, k6_http_reqs_total{name, status, expected_response}, k6_iterations_total,
+#   k6_http_req_duration_seconds (histogramme natif), k6_webmail_echecs_fonctionnels_total{etape},
+#   k6_webmail_emails_envoyes_total ; toutes portent le label testid (PROFIL-AAAAMMJJ-HHMMSS).
+K6 = 'testid=~"$testid"'
+K6_SANS_VARIABLE = 'testid!=""'
+PARCOURS = "roundcube|db|traefik|mailserver"
+NOMS_PARCOURS = {"roundcube": "Roundcube", "db": "PostgreSQL", "traefik": "Traefik", "mailserver": "GreenMail"}
+SLO_P95 = 0.8
+
+
+def _axe_droit(nom: str, unite: str = "short", couleur: str = "purple") -> dict:
+    """Série affichée sur un axe à droite, en pointillés (ex. nombre de VU sur une courbe de CPU)."""
+    return {"matcher": {"id": "byName", "options": nom},
+            "properties": [{"id": "custom.axisPlacement", "value": "right"}, {"id": "unit", "value": unite},
+                           {"id": "custom.fillOpacity", "value": 0},
+                           {"id": "custom.lineStyle", "value": {"fill": "dash", "dash": [10, 10]}},
+                           {"id": "custom.axisLabel", "value": nom},
+                           {"id": "color", "value": {"mode": "fixed", "fixedColor": couleur}}]}
+
+
+def _ligne_seuil(p: dict, valeur: float, couleur: str = "red") -> None:
+    p["fieldConfig"]["defaults"]["custom"]["thresholdsStyle"] = {"mode": "line"}
+    p["fieldConfig"]["defaults"]["thresholds"] = seuils((None, "transparent"), (valeur, couleur))
+
+
+def _vus(sel: str = K6) -> dict:
+    return cible(f"sum(k6_vus{{{sel}}})", "VU k6", "Z")
+
+
+def _renommer_services() -> list[dict]:
+    return [{"id": "renameByRegex", "options": {"regex": f"^{k}$", "renamePattern": v}}
+            for k, v in NOMS_PARCOURS.items()]
+
+
+def panneaux_ressources_charge(t: Tableau, sel_k6: str) -> None:
+    """CPU et mémoire des conteneurs du parcours web, avec le nombre de VU k6 en surimpression."""
+    sel = f'{SVC}=~"{PARCOURS}"'
+    p = t.courbe("CPU des conteneurs du parcours web (+ VU k6)", 12, 12,
+                 [cible(f"sum by ({SVC}) (rate(container_cpu_usage_seconds_total{{{sel}}}[$__rate_interval])) * 100",
+                        f"{{{{{SVC}}}}}"), _vus(sel_k6)],
+                 "percent", min_=0, surcharges=[_axe_droit("VU k6")],
+                 description="100 % = un cœur. L'alerte CpuConteneurEleve se déclenche au-delà de 80 % pendant 2 min.")
+    p["transformations"] = _renommer_services()
+    p = t.courbe("Mémoire en % de la limite (+ VU k6)", 12, 12,
+                 [cible(f"100 * sum by ({SVC}) (container_memory_working_set_bytes{{{sel}}}) "
+                        f"/ max by ({SVC}) (container_spec_memory_limit_bytes{{{sel}}} > 0)", f"{{{{{SVC}}}}}"),
+                  _vus(sel_k6)],
+                 "percent", min_=0, max_=100, surcharges=[_axe_droit("VU k6")],
+                 description="Working set / mem_limit. L'alerte MemoireConteneurElevee se déclenche au-delà de 85 %.")
+    p["transformations"] = _renommer_services()
+
+
+def tests_de_charge() -> Tableau:
+    t = Tableau("dsw-k6", "Tests de charge k6",
+                "Tests de charge k6 (load-tests/k6/scenario.js) : charge injectée, temps de réponse vus par le "
+                "client, erreurs, et effet sur Traefik, Roundcube, PostgreSQL et GreenMail.")
+    t.variables.append({
+        "type": "query", "name": "testid", "label": "Exécution (profil-date)", "datasource": PROM,
+        "query": {"query": "label_values(k6_vus, testid)", "refId": "variable"},
+        "definition": "label_values(k6_vus, testid)", "refresh": 2, "multi": True, "includeAll": True,
+        "sort": 2, "current": {"selected": True, "text": ["Tout"], "value": ["$__all"]},
+    })
+    req = f"k6_http_reqs_total{{{K6}}}"
+    hist = f"k6_http_req_duration_seconds{{{K6}}}"
+    t.ligne("Alertes")
+    t.alertes_actives(h=5)
+    t.texte("À propos", 24, 3,
+            "Lancement : `python scripts/test_charge.py smoke|charge|stress|pic` (conteneur `grafana/k6`, "
+            "métriques envoyées à Prometheus par remote write). Parcours d'un utilisateur virtuel : page de "
+            "connexion, connexion, liste de la boîte, lecture, rédaction et envoi d'un e-mail, déconnexion. "
+            "**Objectifs** : p95 < 800 ms, erreurs < 1 %. Choisir l'exécution dans la liste en haut, puis "
+            "régler la période sur la durée du test.")
+
+    t.ligne("Vue d'ensemble (période affichée)")
+    t.stat("VU max", 4, 5, [cible(f"max(max_over_time(k6_vus{{{K6}}}[$__range]))", instant=True)],
+           couleur="value", seuils_=((None, "purple"),), sans_valeur="Aucun test", decimales=0)
+    t.stat("Requêtes / s (max sur 1 min)", 4, 5,
+           [cible(f"max_over_time(sum(rate({req}[1m]))[$__range:15s])", instant=True)], "reqps",
+           couleur="value", seuils_=((None, "blue"),), sans_valeur="Aucun test", decimales=1)
+    t.stat("Latence p95 (période)", 4, 5,
+           [cible(f"histogram_quantile(0.95, sum(increase({hist}[$__range])))", instant=True)], "s",
+           seuils_=((None, "green"), (SLO_P95 * 0.75, "orange"), (SLO_P95, "red")), sans_valeur="Aucun test",
+           description="Objectif : p95 < 800 ms (seuil k6 http_req_duration).")
+    t.stat("Erreurs HTTP (période)", 4, 5,
+           [cible(f'(sum(increase(k6_http_reqs_total{{{K6}, expected_response="false"}}[$__range])) or vector(0)) '
+                  f"/ sum(increase({req}[$__range]))", instant=True)], "percentunit",
+           seuils_=((None, "green"), (0.005, "orange"), (0.01, "red")), decimales=2, sans_valeur="Aucun test",
+           description="Statut HTTP ≥ 400 ou absence de réponse (délai dépassé, connexion refusée). Objectif < 1 %.")
+    t.stat("Échecs fonctionnels (période)", 4, 5,
+           [cible(f"sum(increase(k6_webmail_echecs_fonctionnels_total{{{K6}}}[$__range])) or vector(0)",
+                  instant=True)],
+           seuils_=((None, "green"), (1, "red")), decimales=0, sans_valeur="Aucun test",
+           description="Checks k6 en échec : page attendue absente, envoi refusé, jeton introuvable…")
+    t.stat("E-mails envoyés (période)", 4, 5,
+           [cible(f"sum(increase(k6_webmail_emails_envoyes_total{{{K6}}}[$__range])) or vector(0)", instant=True)],
+           couleur="value", seuils_=((None, "blue"),), decimales=0, sans_valeur="Aucun test")
+
+    t.ligne("Charge injectée et réponse")
+    t.courbe("Utilisateurs virtuels et débit", 12, 9,
+             [cible(f"sum(rate({req}[$__rate_interval]))", "Requêtes / s"),
+              cible(f"sum(rate(k6_webmail_emails_envoyes_total{{{K6}}}[$__rate_interval]))",
+                    "Parcours réussis / s", "B"),
+              _vus()],
+             "reqps", min_=0, surcharges=[_axe_droit("VU k6"), _couleur("Requêtes / s", "blue"),
+                                          _couleur("Parcours réussis / s", "green")],
+             description="Parcours réussis = e-mail envoyé (parcours complet). Sous forte charge, le débit de "
+                         "requêtes peut monter alors que les parcours réussis s'effondrent : ce sont des échecs rapides.")
+    p = t.courbe("Temps de réponse côté client (k6)", 12, 9,
+                 [cible(f"histogram_quantile({q}, sum(rate({hist}[$__rate_interval])))", f"p{int(q * 100)}", ref)
+                  for q, ref in ((0.5, "A"), (0.95, "B"), (0.99, "C"))],
+                 "s", min_=0, description="Histogramme natif k6. Ligne rouge : objectif p95 = 800 ms.")
+    _ligne_seuil(p, SLO_P95)
+    t.courbe("Erreurs HTTP (%)", 12, 8,
+             [cible(f'100 * (sum(rate(k6_http_reqs_total{{{K6}, expected_response="false"}}[$__rate_interval])) '
+                    f"or vector(0)) / sum(rate({req}[$__rate_interval]))", "Erreurs HTTP")],
+             "percent", min_=0, surcharges=[_couleur("Erreurs HTTP", "red")])
+    t.courbe("Échecs fonctionnels par étape", 12, 8,
+             [cible(f"sum by (etape) (increase(k6_webmail_echecs_fonctionnels_total{{{K6}}}[$__interval]))",
+                    "{{etape}}")],
+             "short", barres=True, empile=True, min_=0, intervalle="30s")
+
+    t.ligne("Détail par étape du parcours")
+    t.courbe("Latence p95 par étape", 12, 9,
+             [cible(f"histogram_quantile(0.95, sum by (name) (rate({hist}[$__rate_interval])))", "{{name}}")],
+             "s", min_=0, legende_droite=True)
+    t.courbe("Requêtes / s par code de statut", 12, 9,
+             [cible(f"sum by (status) (rate({req}[$__rate_interval]))", "{{status}}")],
+             "reqps", empile=True, min_=0, legende_droite=True,
+             surcharges=[_couleur("200", "green"), _couleur("302", "blue"), _couleur("0", "red"),
+                         _couleur("500", "dark-red"), _couleur("502", "red"), _couleur("504", "orange")],
+             description="Statut 0 = pas de réponse (délai de 60 s dépassé, connexion refusée).")
+    t.jauge_barres("Latence p95 par étape (période)", 24, 8,
+                   [cible(f"sort_desc(histogram_quantile(0.95, sum by (name) (increase({hist}[$__range]))))",
+                          "{{name}}", instant=True)],
+                   "s", seuils_=((None, "green"), (SLO_P95 * 0.75, "orange"), (SLO_P95, "red")),
+                   sans_valeur="Aucun test")
+
+    t.ligne("Effet sur la plateforme")
+    p = t.courbe("Latence p95 : client (k6) et serveur (Traefik)", 12, 9,
+                 [cible(f"histogram_quantile(0.95, sum(rate({hist}[$__rate_interval])))", "k6 (client)"),
+                  cible(f"histogram_quantile(0.95, sum by (le) (rate(traefik_service_request_duration_seconds_bucket"
+                        f"{{{TRAEFIK}}}[$__rate_interval])))", "Traefik (serveur)", "B"), _vus()],
+                 "s", min_=0, surcharges=[_axe_droit("VU k6")],
+                 description="Un écart entre les deux courbes viendrait du réseau ou du client k6 lui-même. "
+                             "Traefik inclut les sondes blackbox ; ses seuils d'histogramme sont plus grossiers.")
+    _ligne_seuil(p, SLO_P95)
+    t.courbe("Processus dans le conteneur Roundcube (+ VU k6)", 12, 9,
+             [cible('sum(container_processes{container_label_com_docker_compose_service="roundcube"})',
+                    "Processus Apache/PHP"), _vus()],
+             "short", min_=0, surcharges=[_axe_droit("VU k6")],
+             description="Apache prefork : un processus par requête en cours (MaxRequestWorkers = 150).")
+    panneaux_ressources_charge(t, K6)
+    return t
+
+
 def main() -> None:
     SORTIE.mkdir(parents=True, exist_ok=True)
     for tableau, fichier in ((infrastructure(), "infrastructure.json"), (application(), "application.json"),
-                             (securite(), "securite.json")):
+                             (securite(), "securite.json"), (tests_de_charge(), "tests-de-charge.json")):
         chemin = SORTIE / fichier
         chemin.write_text(json.dumps(tableau.json(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                           newline="\n")

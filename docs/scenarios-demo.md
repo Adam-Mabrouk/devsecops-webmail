@@ -49,3 +49,22 @@ Prérequis : les trois piles démarrées, `python scripts/sync_defectdojo.py` d�
 | 8 | `python scripts/captures.py --sans-trafic --seulement defectdojo` (pendant l'étape 6), puis `--seulement correction` | Captures 31 à 36 |
 
 La branche de démonstration n'est jamais fusionnée : la protection de `main` l'en empêcherait de toute façon (gate rouge).
+
+## Démonstration des tests de charge (phase 10)
+
+Prérequis : piles app et observability démarrées, `.env` complet. Prévoir environ 35 min pour les quatre profils.
+
+| Étape | Action | Ce qu'on observe |
+|---|---|---|
+| 1 | `python scripts/test_charge.py smoke` | 1 VU, 1 min : 8/8 checks, p95 ≈ 400 ms, seuils ✓ |
+| 2 | Grafana → « Tests de charge k6 », choisir l'exécution | VU, débit, p50/p95/p99, e-mails envoyés |
+| 3 | `python scripts/test_charge.py charge` | 20 VU : seuils respectés (p95 ≈ 600 ms) |
+| 4 | `python scripts/test_charge.py stress` | Rupture vers 60 VU : p95 > 10 s, GreenMail à 100 % d'un cœur, puis « too many clients » (PostgreSQL), checks ≈ 53 %, alertes CPU, mémoire, latence |
+| 5 | Pendant le stress : tableau Infrastructure, rangée « Parcours web pendant les tests » | CPU et mémoire de Roundcube, PostgreSQL, GreenMail, avec les VU |
+| 6 | Après le stress : `python -c "import imaplib; i=imaplib.IMAP4('127.0.0.1',3143); i.capability()"` | Si GreenMail est à court de mémoire : session coupée ; alerte `ServeurMailIndisponible` |
+| 7 | `docker compose -f docker-compose.app.yml restart mailserver` | Alerte résolue (les e-mails de GreenMail, en mémoire, sont perdus) |
+| 8 | `python scripts/test_charge.py pic` | 150 VU en 10 s : p95 > 1 s (alerte `LatenceP95Elevee`, e-mail), retour à la normale après |
+| 9 | `python scripts/test_charge.py --analyser <testid>` | Tableau des résultats (global et par palier), `load-tests/k6/results/<testid>-analyse.md` |
+| 10 | `python scripts/captures.py --sans-trafic --seulement k6` (puis `alerte-mail`, `mail-latence` au bon moment) | Captures 37 à 45 |
+
+En CI : job « Test de charge k6 (smoke) » de `deploy-dast.yml` (Job Summary et artefact `k6-smoke`).
