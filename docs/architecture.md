@@ -227,3 +227,11 @@ flowchart LR
 - **Exporter dédié, en tâche de fond** : les sources sont interrogées toutes les 60 s (DefectDojo) ou 5 min (GitHub), indépendamment des requêtes de Prometheus. Un tableau de bord ouvert ne multiplie donc pas les appels aux API, et une source lente ne fait pas échouer la collecte. L'exporter est le seul conteneur relié aux deux réseaux : Prometheus ne voit pas DefectDojo.
 - **API GitHub sans jeton** : le dépôt est public, et aucun secret GitHub ne réside sur le poste de supervision. Les requêtes conditionnelles (`ETag`) restent largement sous la limite de 60 requêtes par heure.
 - **Surveiller la surveillance** : l'alerte `SourceSecuriteInjoignable` évite qu'un tableau de bord figé passe pour un état « tout va bien ».
+
+### Tests de charge (phase 10)
+
+- **k6** : scénario en JavaScript versionné avec le code, seuils qui donnent un code de sortie (utilisable en CI), et exécution dans un conteneur sans rien installer. Le même script sert en local (4 profils) et en CI (smoke).
+- **Remote write vers le Prometheus existant**, plutôt qu'une base dédiée (InfluxDB) : les mesures côté client (k6) et côté serveur (Traefik, cAdvisor) sont dans la même base, sur la même échelle de temps, et dans les mêmes tableaux de bord. Les alertes de production réagissent au test comme à un vrai trafic. **Histogrammes natifs** : quantiles exacts sur n'importe quelle fenêtre (un palier, un pic), au lieu de quantiles cumulés depuis le début du test.
+- **Par Traefik** (`http://traefik`) : le test passe par le même chemin qu'un utilisateur, donc par les métriques, les traces et les logs d'accès.
+- **Checks fonctionnels obligatoires** (`checks > 99 %`) : Roundcube renvoie ses pages d'erreur en HTTP 200 ; un test fondé sur les seuls codes HTTP ne voit pas la panne.
+- **Sondes applicatives** (`imap_capability`, `smtp_ehlo`) plutôt que des sondes TCP : un port ouvert ne prouve pas que le service répond (constaté pendant le stress).

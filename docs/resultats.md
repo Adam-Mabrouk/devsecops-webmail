@@ -292,3 +292,49 @@ Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (1
 ![Tableau de bord après correction](captures/35-dashboard-securite-apres-correction.png)
 
 ![E-mail de résolution](captures/36-mail-vulnerabilite-resolue.png)
+
+## Phase 10 — Tests de charge (k6)
+
+| Vérification | Résultat |
+|---|---|
+| Parcours k6 (1 itération) | 10 requêtes, 8/8 checks : connexion, liste, lecture, rédaction, envoi, déconnexion |
+| Remote write k6 → Prometheus | 13 métriques `k6_*`, latences en histogrammes natifs (`k6_http_req_duration_seconds`) |
+| Tableaux de bord | « Tests de charge k6 » (24 panneaux) ; rangées k6 dans Application et Infrastructure |
+| `promtool check config` / `test rules` | 11 règles ; tous les tests passent, dont `ServeurMailIndisponible` |
+| Sondes IMAP / SMTP applicatives | 0 pendant l'incident GreenMail (alors que `tcp_connect` = 1) ; 1 après redémarrage |
+
+Résultats des 4 profils (détail et explication : [rapport.md](rapport.md), phase 10) :
+
+| | smoke | charge | stress | pic |
+|---|---:|---:|---:|---:|
+| `testid` | smoke-20261206-112345 | charge-20261206-112637 | stress-20261206-113459 | pic-20261206-120730 |
+| VU max | 1 | 20 | 200 | 150 |
+| Requêtes/s (moyenne) | 0,9 | 13,3 | 151,3 (échecs rapides) | 33,5 (107,5 au pic) |
+| p50 / p95 / p99 | 212 / 380 / 400 ms | 304 / 593 / 1 145 ms | 124 / 395 / 14 038 ms | 333 / 1 455 / 2 835 ms |
+| Erreurs HTTP / checks réussis | 0 % / 100 % | 0 % / 100 % | 0,15 % / 53,4 % | 0,01 % / 99,98 % |
+| CPU max Roundcube / PostgreSQL / Traefik / GreenMail | 2 / 2 / 1 / 1 % | 70 / 80 / 12 / 34 % | 209 / 195 / 50 / 106 % | 251 / 242 / 26 / 86 % |
+| RAM max Roundcube / PostgreSQL / Traefik / GreenMail | 98 / 38 / 52 / 122 Mio | 167 / 49 / 61 / 156 Mio | 511 / 239 / 134 / 311 Mio | 510 / 205 / 92 / 243 Mio |
+| Alertes | — | — | CPU (3 conteneurs), mémoire Roundcube, latence p95, force brute ; puis serveur mail indisponible | latence p95 |
+| Objectifs | ✅ | ✅ | ❌ dès 60 VU | ❌ (p95) |
+
+Point de rupture : **entre 40 VU** (36 req/s, p95 = 390 ms) **et 60 VU** (15,6 req/s, p95 = 12,3 s). Goulot : GreenMail (tas Java de 192 Mio, ramasse-miettes Serial, un cœur), puis Apache (150 processus) > PostgreSQL (100 connexions).
+
+### Captures
+
+![k6 en terminal, profil charge](captures/37-k6-terminal-charge.png)
+
+![k6 en terminal, profil stress](captures/38-k6-terminal-stress.png)
+
+![Tableau de bord k6, stress](captures/39-dashboard-k6-stress.png)
+
+![Application pendant le stress](captures/40-dashboard-application-stress.png)
+
+![Infrastructure pendant le stress](captures/41-dashboard-infrastructure-stress.png)
+
+![Tableau de bord k6, pic](captures/42-dashboard-k6-pic.png)
+
+![Alerte ServeurMailIndisponible](captures/43-prometheus-alerte-serveur-mail.png)
+
+![Infrastructure pendant l'incident GreenMail](captures/44-dashboard-infrastructure-serveur-mail.png)
+
+![E-mail d'alerte de latence](captures/45-mail-alerte-latence-pic.png)

@@ -506,3 +506,56 @@ Sections « Vulnérabilités actives (DefectDojo) », « Exceptions de sécurit�
 ### Captures (`scripts/captures.py`)
 
 `--seulement defectdojo` (31 à 34, pendant que la vulnérabilité de démonstration est active), `--seulement correction` (35, 36).
+
+## Phase 10 — Tests de charge (k6)
+
+### `load-tests/k6/scenario.js`
+
+| Variable | Rôle |
+|---|---|
+| `PROFIL` | `smoke`, `charge`, `stress` ou `pic` (défaut : `smoke`) |
+| `CIBLE` | URL du webmail (défaut : `http://traefik`, sur `webmail-net`) |
+| `K6_UTILISATEUR`, `K6_MOT_DE_PASSE` | compte de test (construit à partir de `TEST_USER_LOGIN`, `MAIL_DOMAIN`, `TEST_USER_PASSWORD`) |
+| `REFLEXION` | temps de réflexion entre deux actions, en secondes (défaut : 1) |
+
+Seuils : `http_req_duration p(95)<800`, `http_req_failed rate<0.01`, `checks rate>0.99`. Étiquettes système conservées : `status`, `method`, `name`, `scenario`, `expected_response`, `check`, `error_code` (pas d'`url`). Métriques ajoutées : `webmail_echecs_fonctionnels{etape}` (compteur), `webmail_emails_envoyes`, `webmail_parcours_duree`.
+
+### Service `k6` (`docker-compose.observability.yml`, profil compose `charge`)
+
+`grafana/k6:2.4.0` épinglé par empreinte ; `read_only`, `no-new-privileges`, 1 Gio, label `webmail.tache-ponctuelle=true`. Sortie `experimental-prometheus-rw` vers `http://prometheus:9090/api/v1/write`, `K6_FEATURES=native-histograms`, marqueurs de fin de série (`K6_PROMETHEUS_RW_STALE_MARKERS`), envoi toutes les 5 s, sans télémétrie (`K6_NO_USAGE_REPORT`). Résumé JSON : `load-tests/k6/results/<testid>.json` (dossier ignoré par Git).
+
+```powershell
+docker compose -f docker-compose.observability.yml run --rm -e PROFIL=charge k6   # lancement direct
+python scripts/test_charge.py charge                                               # recommandé
+```
+
+### `scripts/test_charge.py`
+
+| Option | Effet |
+|---|---|
+| `smoke charge stress pic` | lance les profils l'un après l'autre (pause de 180 s entre deux, `--pause`) |
+| `--analyser <testid>…` | recalcule les résultats d'exécutions déjà faites |
+
+Avant chaque profil : veille de Windows bloquée, boîte de test vidée par lots (IMAP), un e-mail déposé (SMTP). Après : `<testid>.txt` (sortie du terminal), `<testid>-analyse.json` et `.md`. Le découpage en paliers (`PALIERS`) reprend celui du scénario.
+
+### Tableaux de bord (`scripts/generer_dashboards.py`)
+
+- `tests-de-charge.json` (uid `dsw-k6`) : variable `testid` ; vue d'ensemble, charge et réponse, détail par étape, effet sur la plateforme.
+- Application : rangée « Tests de charge (k6) » ; Infrastructure : rangée « Parcours web pendant les tests de charge (k6) ».
+
+### Sondes et alerte du serveur mail
+
+- `observability/blackbox/blackbox.yml` : modules `imap_capability` et `smtp_ehlo` (dialogue `query_response`, commandes terminées par `\r` : blackbox ajoute `\n`, d'où CRLF).
+- `prometheus.yml` : jobs `blackbox-imap` et `blackbox-smtp` (mêmes labels `cible` qu'avant) ; `blackbox-tcp` ne sonde plus que PostgreSQL.
+- `alert.rules.yml` : `ServeurMailIndisponible` (`probe_success{job=~"blackbox-imap|blackbox-smtp"} == 0` pendant 1 min, critical) ; test unitaire dans `tests/alert.rules.test.yml`.
+
+### `.github/workflows/deploy-dast.yml`
+
+| Job | Étapes |
+|---|---|
+| `k6-smoke` (nouveau) | `.env` éphémère (`scripts/env_ephemere.sh`) → `docker compose -f docker-compose.app.yml up --wait` → `docker run grafana/k6` (profil `smoke`, `--summary-export`) → Job Summary (jq) → artefact `k6-smoke` → arrêt de la pile |
+| `zap` | création du `.env` déplacée dans `scripts/env_ephemere.sh` (même contenu) |
+
+### Captures (`scripts/captures.py`)
+
+`--seulement k6` (37 à 42), `--seulement alerte-mail` (43, 44, pendant l'alerte `ServeurMailIndisponible`), `--seulement mail-latence` (45, après un pic).
