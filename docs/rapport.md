@@ -785,7 +785,7 @@ L'enchaînement, mesuré :
 
 Le **premier goulot est donc GreenMail**, un serveur de test qui n'est pas fait pour la charge. Le **désaccord Apache 150 / PostgreSQL 100** transforme ensuite un ralentissement en erreurs. Traefik n'est jamais en cause : au plus 50 % d'un cœur et 134 Mio.
 
-**Pistes**, non appliquées : chacune changerait l'objet mesuré et demanderait une nouvelle campagne.
+**Pistes**, non appliquées dans un premier temps : chacune change l'objet mesuré et demande une nouvelle campagne. Les trois premières ont ensuite été appliquées et mesurées (section 8).
 
 | Constat | Piste |
 |---|---|
@@ -861,3 +861,116 @@ Première exécution (PR #8, exécution 47648611691) : **verte en 2 min 22 s**, 
 | Débit et médiane du stress trompeurs (échecs rapides) | Analyse par palier, courbe « parcours réussis / s », seuil `checks` |
 
 **Limites** : un seul compte de test pour tous les VU (une boîte partagée, ce qui accentue la charge sur GreenMail) ; k6 tourne sur la même machine que la pile (37 % d'un cœur au maximum) ; une seule campagne, sans répétition. Les valeurs absolues sont donc indicatives, mais l'enchaînement des causes est mesuré.
+
+#### 8. Optimisation guidée par l'observabilité
+
+**Objectif** : boucler la démarche. La mesure (sections 4 à 6) a désigné des causes ; on corrige ces causes, on relance **exactement le même stress**, et on compare. On vérifie ainsi que l'observabilité a bien mené à de vraies améliorations, et on cherche le goulot suivant.
+
+```mermaid
+flowchart LR
+    m[Mesure<br/>stress AVANT] --> d[Diagnostic<br/>logs, cAdvisor, k6] --> c[Corrections<br/>sonde + 3 réglages] --> r[Même stress<br/>APRÈS] --> n[Nouveau goulot<br/>et nouveaux angles morts]
+    n -.-> c
+```
+
+##### 8.1 Correction de l'angle mort : sonde de contenu
+
+Reproduction contrôlée : 100 connexions `pg_sleep` ouvertes dans PostgreSQL (`max_connections` = 100). La page de connexion renvoie alors **HTTP 200** avec `<title>Internal Error</title>` et « Oops... something went wrong! », sans formulaire. Roundcube journalise `DB Error: … FATAL: sorry, too many clients already`. Pour la sonde `http_2xx`, tout va bien.
+
+- Module blackbox **`http_webmail_contenu`** : HTTP 200 exigé, `fail_if_body_not_matches_regexp` sur `id="rcmloginuser"` (le formulaire, que Roundcube n'affiche qu'après avoir ouvert une session en base) et `fail_if_body_matches_regexp` sur les textes d'erreur de Roundcube (erreur fatale, erreur de base de données, en anglais et en français). Job `blackbox-webmail-contenu` sur `http://traefik:80/?_task=login`.
+- Alerte **`WebmailPageErreur`** (critical, 1 min), avec un test `promtool` : la sonde HTTP reste bonne, la sonde de contenu échoue, et seule `WebmailPageErreur` part.
+- La tuile « Disponibilité du webmail » du tableau Application utilise désormais cette sonde.
+- Une sonde qui se connecte vraiment n'est pas possible avec blackbox : il faudrait un jeton CSRF et un cookie, sur plusieurs requêtes. Le cas « IMAP en panne, page de connexion intacte » reste couvert par `imap_capability` et l'alerte `ServeurMailIndisponible` (section 6).
+
+Résultat (reproduit deux fois, à 13:37 et à 14:08) : la sonde de contenu passe à 0 dès la sonde suivante, **la sonde HTTP reste à 1**, l'alerte se déclenche après 1 min, l'e-mail arrive dans `alertes@`, puis l'alerte se résout dès que les connexions se libèrent (captures 48 et 49).
+
+##### 8.2 Les trois corrections
+
+| Constat (mesuré) | Correction | Fichier |
+|---|---|---|
+| 150 processus Apache pour 100 connexions PostgreSQL : 136 391 refus « too many clients » | `MaxRequestWorkers` **80**. `max_connections` = 100 devient explicite : 97 connexions utilisables (3 réservées au superutilisateur), soit une marge de 17 pour l'administration. Au-delà de 80 requêtes simultanées, les suivantes attendent dans la file d'Apache au lieu d'échouer. | `app/Dockerfile`, `docker-compose.app.yml` |
+| GreenMail : tas Java de 192 Mio choisi automatiquement, ramasse-miettes Serial (un seul thread) bloqué sur un cœur | `-Xms640m -Xmx640m -XX:+UseG1GC`, limite du conteneur portée de 768 Mio à **1 Gio** (~380 Mio hors tas). Vérifié sur le processus : `MaxHeapSize = 671088640`, `UseG1GC = true`. | `docker-compose.app.yml` |
+| Boîte partagée, jamais vidée : 409 puis 893 e-mails entre les paliers 40 et 60 VU | `test_charge.py --vider-paliers` : au début de chaque palier, INBOX réduite aux 100 e-mails les plus récents et Sent vidé. Les 100 plus récents sont gardés pour qu'un VU n'ouvre jamais un e-mail qui vient d'être supprimé (la liste affichée en contient 50). | `scripts/test_charge.py` |
+
+`test_charge.py` compte aussi, dans les journaux des conteneurs, les refus « too many clients » et les `OutOfMemoryError`. Le stress AVANT a été réanalysé avec ce même outil, avant que les conteneurs soient recréés (et leurs journaux effacés).
+
+##### 8.3 Avant / après
+
+Même profil (`stress` : paliers de 2 min à 20, 40, 60, 80, 100, 130, 160 et 200 VU), même état de départ (boîte réinitialisée, 1 e-mail), même machine. Paliers : les 60 dernières secondes de chaque palier. AVANT = `stress-20261206-113459`, APRÈS = `stress-20261206-124410`. Sorties brutes dans `docs/resultats.md`.
+
+| | AVANT | APRÈS |
+|---|---:|---:|
+| **Point de rupture** (premier palier hors objectifs) | **60 VU** (tient à 40) | **80 VU** (tient à 60) |
+| **Capacité utile** (parcours complets/s, meilleur palier) | 4,0 /s à 40 VU | **7,4 /s à 80 VU (+85 %)** |
+| 20 VU : req/s, p95 | 18,2 req/s, 377 ms | 18,3 req/s, 352 ms |
+| 40 VU : req/s, p95 | 36,3 req/s, 390 ms | 36,2 req/s, 398 ms |
+| 60 VU : req/s, p95 | ❌ 15,6 req/s, **12 266 ms** | ✅ **54,1 req/s, 412 ms** |
+| 80 VU : req/s, p95 | ❌ 95,1 req/s ⚠️, 249 ms ⚠️ (5 258 échecs rapides) | ❌ 66,4 req/s, 832 ms (0 échec) |
+| 100 VU : req/s, p95 | ❌ 271,6 req/s ⚠️, 323 ms ⚠️ (15 214 échecs rapides) | ❌ 62,7 req/s, 2 246 ms (0 échec) |
+| Échecs fonctionnels de 20 à 100 VU | 20 472 | **0** |
+| Erreurs HTTP de 20 à 100 VU | jusqu'à 0,78 % | **0 %** |
+| Erreurs sur tout le test : HTTP, puis checks réussis | 0,15 % ; 53,4 % | 82,2 % ⚠️ ; 11,1 % (voir ci-dessous) |
+| E-mails envoyés (parcours complets) | 1 059 | **3 240 (×3)** |
+| CPU max Roundcube / PostgreSQL / Traefik / GreenMail | 209 / 195 / 50 / 106 % | 199 / 246 / 82 / **706 %** |
+| RAM max Roundcube / PostgreSQL / Traefik / GreenMail | **511** / 239 / 134 / 311 Mio | 497 / 201 / 122 / **776** Mio |
+| Limite RAM GreenMail | 768 Mio | 1 024 Mio |
+| Processus Apache max | 153 (`MaxRequestWorkers` atteint) | 86 (80 processus de travail + processus annexes) |
+| Refus « too many clients » (PostgreSQL) | **136 391** | **0** |
+| `OutOfMemoryError` GreenMail pendant le test | 2 (puis 90 après la fin du test) | **199** (dès 13:54:45, palier de 130 VU) |
+| Alertes déclenchées | `CpuConteneurEleve` (roundcube, db, mailserver), `MemoireConteneurElevee` (roundcube), `LatenceP95Elevee`, `ForceBruteConnexion`, puis `ServeurMailIndisponible` après le test | les mêmes, plus `ServeurMailIndisponible` (IMAP, SMTP) **pendant** le test ; `WebmailPageErreur` : aucune (pas de page d'erreur, la base n'est plus saturée) |
+
+⚠️ Comme pour le premier stress, il faut lire les paliers et non les totaux. AVANT, les débits élevés et les p95 bas à 80 et 100 VU sont faits d'échecs rapides (pages d'erreur en HTTP 200). APRÈS, le taux d'erreur global de 82 % vient presque entièrement des paliers de 130 et 160 VU : **171 470 réponses 503**, renvoyées en quelques millisecondes (938 req/s à 160 VU), après la chute de GreenMail (8.4). Jusqu'à 100 VU inclus, il n'y a eu **aucune erreur**, ni HTTP ni fonctionnelle. La métrique qui résume le mieux la comparaison est celle des e-mails envoyés : un parcours complet, du login à l'envoi. Elle est multipliée par 3.
+
+**Ce que chaque correction a apporté** :
+- **Apache 80 ≤ PostgreSQL** : 0 refus de connexion, contre 136 391. Le ralentissement ne se transforme plus en pages d'erreur ; il se traduit par de l'attente (p95 de 832 ms à 80 VU, puis 2,2 s à 100 VU), sans échec. Roundcube ne sature plus sa mémoire avant 100 VU (292 Mio à 80 VU, contre 510).
+- **JVM et boîte allégée** : à 60 VU, GreenMail reste à 39 % de CPU (contre 106 %), et le palier tient les objectifs avec 54 req/s (3,5 fois plus). La boîte a été allégée 4 fois avec succès (110, 452, 703 et 930 e-mails supprimés, en 0,8 à 11,4 s).
+
+##### 8.4 Nouveau goulot d'étranglement : GreenMail, à nouveau, mais deux fois plus loin
+
+L'enchaînement mesuré après les corrections :
+
+1. **80 VU** : Roundcube (123 %) et PostgreSQL (133 %) montent, GreenMail atteint **1 cœur** (99 %). Le p95 dépasse l'objectif (832 ms), sans aucune erreur : c'est le nouveau point de rupture.
+2. **100 VU** : GreenMail passe à 204 % de CPU (les threads du ramasse-miettes G1 travaillent en parallèle). Les requêtes IMAP ralentissent, les processus Apache restent occupés plus longtemps (78 sur 80). Le p95 atteint 2,2 s. Le débit plafonne (62,7 req/s pour 66,4 à 80 VU) : la capacité maximale est atteinte.
+3. **130 VU (13:54:45)** : premières `OutOfMemoryError` dans GreenMail (dans `ImapHandler` et `FetchCommand`). GreenMail monte à **706 %** de CPU, presque toute la machine, en ramasse-miettes. Il ne répond plus : l'allègement de la boîte échoue (délais dépassés, sessions coupées), et l'alerte `ServeurMailIndisponible` se déclenche.
+4. **Les 80 processus Apache restent bloqués** sur des appels IMAP. Le contrôle de santé de Traefik (`GET /`, délai de 5 s) échoue, et **Traefik retire Roundcube** (`traefik_service_server_up` = 0 de 13:55:45 à 13:58:45). Il répond alors lui-même **503** à toutes les requêtes. Les connexions qui passent échouent en **401** (IMAP injoignable).
+5. Après le test, GreenMail reste inutilisable, comme la première fois : `docker compose restart mailserver`.
+
+**Conclusion** : le goulot est **toujours GreenMail**, mais il est repoussé de 60 à 80-100 VU, et la base de données n'est plus un point de défaillance. Un point nouveau : la taille de la boîte n'est pas la cause principale. Au moment de l'OOM, la boîte contenait au plus ~2 000 petits e-mails (quelques Ko chacun), bien moins que 640 Mio. Les erreurs apparaissent dans le traitement des sessions IMAP (`FETCH`) : la mémoire est consommée par la **concurrence** (une session IMAP par requête Roundcube, 80 en parallèle) plus que par le stockage. C'était déjà suggéré par la mesure complémentaire de la section 5 (doubler la boîte ne coûtait que 10 à 30 % de latence). Faute de métriques JVM (aucun exportateur JMX), l'occupation du tas n'est pas mesurée : c'est une **hypothèse étayée**, pas une mesure. Prochaine étape : un serveur IMAP de production (Dovecot, stockage sur disque), ou au minimum un exportateur JVM pour mesurer le tas.
+
+##### 8.5 Ce que la seconde campagne a révélé sur la supervision
+
+La boucle a aussi servi de test pour la supervision corrigée :
+
+- ✅ **Plus de panne silencieuse en HTTP 200** : les erreurs sont maintenant de vrais codes HTTP (503 et 401) et apparaissent dans k6 et dans le panneau « Erreurs HTTP » (capture 46).
+- ✅ `ServeurMailIndisponible` s'est déclenchée **pendant** le test, et non plus après. Ses e-mails n'ont pu partir qu'au redémarrage de GreenMail (14:02, capture 49 : la liste montre les envois en attente arrivés d'un coup). C'est la limite déjà signalée : le canal d'alerte dépend du serveur surveillé.
+- ❌ **Deux nouveaux angles morts**, non corrigés dans cette itération (une prochaine boucle) :
+  1. **`TauxErreurs5xxEleve` ne s'est pas déclenchée** alors que 99 % des requêtes échouaient. Elle est calculée sur `traefik_service_requests_total{service="roundcube@file"}`, or un 503 renvoyé par Traefik faute de serveur sain n'est attribué à aucun service. Il n'apparaît que dans `traefik_entrypoint_requests_total` (jusqu'à 2 295 réponses 503/s). Correction proposée : calculer le taux sur l'entrypoint `web`, et alerter sur `traefik_service_server_up == 0`.
+  2. **`WebmailIndisponible` et `WebmailPageErreur` ne se sont pas déclenchées** : leurs sondes échouaient une fois sur deux (Traefik remettait Roundcube en service entre deux contrôles), et chaque succès remettait à zéro le délai `for: 1m`. Correction proposée : une condition sur la proportion d'échecs, par exemple `avg_over_time(probe_success[3m]) < 0.7`.
+- ⚠️ `ForceBruteConnexion` sur l'adresse de k6 : les connexions refusées faute d'IMAP (401) sont comptées comme des mots de passe erronés. C'est un faux positif connu : la règle Loki ne distingue pas les deux cas.
+
+##### 8.6 Captures
+
+![Avant / après : charge et réponse](captures/46-k6-avant-apres-charge-reponse.png)
+*Capture 46 — Tableau « Tests de charge k6 », AVANT (gauche) et APRÈS (droite) les corrections, même profil de stress. Après : 3 252 e-mails envoyés au lieu de 1 065, parcours réussis jusqu'à 9,4/s, pas d'échec avant la chute de GreenMail. À droite, le bloc d'erreurs HTTP (13:55 à 14:00) correspond aux 503 de Traefik.*
+
+![Avant / après : effet sur la plateforme](captures/47-k6-avant-apres-plateforme.png)
+*Capture 47 — Même comparaison, rangée « Effet sur la plateforme ». Avant : 153 processus Apache, Roundcube à 100 % de sa mémoire, GreenMail plafonné à 1 cœur. Après : 86 processus au plus, Roundcube sous sa limite jusqu'à 100 VU, puis GreenMail à 706 % de CPU (ramasse-miettes) : le nouveau goulot.*
+
+![Sonde de contenu pendant l'incident provoqué](captures/48-dashboard-application-page-erreur.png)
+*Capture 48 — Tableau Application, PostgreSQL saturé volontairement (14:08 à 14:10) : « Webmail (page de connexion fonctionnelle) » en échec, alors que « Webmail (via Traefik) » reste vert. C'est l'angle mort de la section 6, désormais visible.*
+
+![E-mail WebmailPageErreur](captures/49-mail-alerte-page-erreur.png)
+*Capture 49 — E-mail « [ALERTE CRITICAL] Webmail en erreur (page de connexion inutilisable) » reçu dans `alertes@`, puis sa résolution (14:10). Plus bas, les alertes du stress, envoyées d'un coup à 14:02, après le redémarrage de GreenMail.*
+
+![k6 en terminal, stress après corrections](captures/50-k6-terminal-stress-apres.png)
+*Capture 50 — Sortie de k6, stress APRÈS : seuils franchis (attendu pour un stress), 3 240 e-mails envoyés.*
+
+##### 8.7 Difficultés
+
+| Problème | Correction |
+|---|---|
+| Les compteurs d'`OutOfMemoryError` et de « too many clients » n'existaient que dans les journaux, qu'une recréation de conteneur efface | Comptage ajouté à `test_charge.py`, et stress AVANT réanalysé **avant** de recréer `db` et `mailserver` |
+| Le premier rapport annonçait 92 `OutOfMemoryError` « pendant le stress » | Le comptage horodaté n'en trouve que 2 dans la fenêtre du test : les 90 autres sont postérieures à sa fin |
+| Supprimer des e-mails pendant le test pouvait faire échouer l'étape « lecture » | On garde les 100 plus récents : la liste affichée n'en contient que 50 |
+| L'e-mail d'alerte du premier essai de la sonde a été effacé par le redémarrage de GreenMail | Incident reproduit une seconde fois pour la capture 49 |
+
+**Limites** : une seule campagne de chaque côté, sur la même machine (variance non mesurée) ; les trois corrections ont été appliquées ensemble, leurs effets ne sont donc pas isolés un par un. On peut seulement les attribuer à partir des métriques : 0 « too many clients » pour Apache/PostgreSQL, CPU de GreenMail à 60 VU pour la JVM et la boîte.
