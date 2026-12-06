@@ -28,6 +28,33 @@ tests:
                 Vérifier l'état des conteneurs traefik et roundcube (docker compose -f docker-compose.app.yml ps).
               dashboard: http://127.0.0.1:3000/d/dsw-application
 
+  # Serveur mail (phase 10) : la sonde IMAP applicative échoue (GreenMail à court de mémoire,
+  # port encore ouvert) -> alerte critique après 1 min ; la sonde SMTP reste bonne -> rien pour elle.
+  - interval: 15s
+    input_series:
+      - series: 'probe_success{job="blackbox-imap", cible="IMAP (GreenMail)", instance="mailserver:3143"}'
+        values: "1 1 0 0 0 0 0 0 0"
+      - series: 'probe_success{job="blackbox-smtp", cible="SMTP (GreenMail)", instance="mailserver:3025"}'
+        values: "1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: ServeurMailIndisponible
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: ServeurMailIndisponible
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: mailserver, job: blackbox-imap,
+                         cible: "IMAP (GreenMail)", instance: "mailserver:3143"}
+            exp_annotations:
+              titre: Serveur mail indisponible
+              resume: "La sonde « IMAP (GreenMail) » échoue depuis plus d'une minute : le serveur ne répond plus aux commandes."
+              description: >-
+                Le port est peut-être encore ouvert, mais le serveur ne traite plus les commandes : les
+                utilisateurs ne peuvent plus se connecter au webmail ni envoyer d'e-mails. Consulter les logs
+                de mailserver (Loki) ; GreenMail à court de mémoire : docker compose -f docker-compose.app.yml
+                restart mailserver (il garde les e-mails en mémoire, ils sont perdus au redémarrage).
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
   # Force brute : 9 échecs -> rien ; 15 échecs -> alerte critique pour cette IP seulement.
   - interval: 30s
     input_series:

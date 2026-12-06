@@ -33,6 +33,28 @@ groups:
             Vérifier l'état des conteneurs traefik et roundcube (docker compose -f docker-compose.app.yml ps).
           dashboard: http://127.0.0.1:3000/d/dsw-application
 
+      - alert: ServeurMailIndisponible
+        # Phase 10 : sans IMAP, plus aucune connexion au webmail n'aboutit, alors que la page de
+        # connexion (sonde WebmailIndisponible) s'affiche toujours. Sondes applicatives
+        # imap_capability et smtp_ehlo (observability/blackbox/blackbox.yml).
+        # Limite : Alertmanager envoie ses e-mails par ce même serveur SMTP ; si SMTP tombe,
+        # l'alerte reste visible dans Grafana et Alertmanager (webhook en option).
+        expr: probe_success{job=~"blackbox-imap|blackbox-smtp"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          domaine: application
+          service: mailserver
+        annotations:
+          titre: Serveur mail indisponible
+          resume: "La sonde « {{ $labels.cible }} » échoue depuis plus d'une minute : le serveur ne répond plus aux commandes."
+          description: >-
+            Le port est peut-être encore ouvert, mais le serveur ne traite plus les commandes : les
+            utilisateurs ne peuvent plus se connecter au webmail ni envoyer d'e-mails. Consulter les logs
+            de mailserver (Loki) ; GreenMail à court de mémoire : docker compose -f docker-compose.app.yml
+            restart mailserver (il garde les e-mails en mémoire, ils sont perdus au redémarrage).
+          dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
       - alert: ConteneurArrete
         # cAdvisor cesse d'exporter un conteneur arrêté. On compare la dernière fois où chaque
         # conteneur a été vu (sur la dernière heure, pour garder la série) à la dernière fois où

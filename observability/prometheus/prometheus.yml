@@ -58,12 +58,27 @@ scrape_configs:
     params:
       module: [tcp_connect]
     static_configs:
-      - targets: [mailserver:3025]
-        labels: {cible: "SMTP (GreenMail)"}
-      - targets: [mailserver:3143]
-        labels: {cible: "IMAP (GreenMail)"}
       - targets: [db:5432]
         labels: {cible: "PostgreSQL"}
+    relabel_configs: *blackbox_relabel
+
+  # Serveur mail : sondes applicatives (une commande IMAP / SMTP doit aboutir), et non une
+  # simple ouverture TCP (phase 10 : GreenMail à court de mémoire restait « joignable »).
+  - job_name: blackbox-imap
+    metrics_path: /probe
+    params:
+      module: [imap_capability]
+    static_configs:
+      - targets: [mailserver:3143]
+        labels: {cible: "IMAP (GreenMail)"}
+    relabel_configs: *blackbox_relabel
+  - job_name: blackbox-smtp
+    metrics_path: /probe
+    params:
+      module: [smtp_ehlo]
+    static_configs:
+      - targets: [mailserver:3025]
+        labels: {cible: "SMTP (GreenMail)"}
     relabel_configs: *blackbox_relabel
 
   # --- Sécurité (phase 9) : DefectDojo, exceptions.yml, GitHub Actions ---

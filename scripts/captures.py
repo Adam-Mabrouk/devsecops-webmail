@@ -26,6 +26,18 @@ Captures DefectDojo (phase 9), sur demande : --seulement defectdojo pendant la d
   35-dashboard-securite-apres-correction.png
   36-mail-vulnerabilite-resolue.png
 
+Captures des tests de charge (phase 10), sur demande, après scripts/test_charge.py :
+--seulement k6 (exécutions les plus récentes de chaque profil, lues dans load-tests/k6/results/).
+  37-k6-terminal-charge.png       Sortie de k6 dans le terminal, profil charge (seuils respectés)
+  38-k6-terminal-stress.png       Sortie de k6, profil stress (seuils franchis)
+  39-dashboard-k6-stress.png      Tableau « Tests de charge k6 » sur la période du stress
+  40-dashboard-application-stress.png   Application pendant le stress (latence, débit, erreurs)
+  41-dashboard-infrastructure-stress.png  Infrastructure pendant le stress (CPU, RAM des conteneurs)
+  42-dashboard-k6-pic.png         Tableau « Tests de charge k6 » sur la période du pic
+--seulement alerte-mail, pendant que l'alerte ServeurMailIndisponible est active :
+  43-prometheus-alerte-serveur-mail.png       Page Alerts de Prometheus
+  44-dashboard-infrastructure-serveur-mail.png  Haut du tableau Infrastructure (alertes, sondes)
+
 Prérequis : les piles app et observability sont démarrées, fichier .env présent.
 Utilisation (depuis la racine du dépôt) :
   .venv\\Scripts\\python scripts/captures.py              # génère du trafic puis capture (01 à 07)
@@ -69,6 +81,9 @@ CAPTURES_DAST = ("zap-rapport", "loki-zap", "dashboards-zap")
 # Phase 9 (DefectDojo) : « defectdojo » pendant la démonstration (vulnérabilité active),
 # « correction » après le réimport qui la clôt (voir docs/scenarios-demo.md).
 CAPTURES_DEFECTDOJO = ("defectdojo", "correction")
+# Phase 10 (tests de charge k6) : après scripts/test_charge.py.
+CAPTURES_K6 = ("k6", "alerte-mail")
+RESULTATS_K6 = RACINE / "load-tests" / "k6" / "results"
 DEFECTDOJO = "http://127.0.0.1:8081"
 # Requêtes de ZAP, reconnues à leur User-Agent (option -config de deploy-dast.yml).
 FILTRE_ZAP = '{service="traefik", log_type="access"} |= "OWASP-ZAP-DAST"'
@@ -382,6 +397,109 @@ def capture_mail_securite(navigateur, env: dict[str, str], motif: str, nom: str)
     contexte.close()
 
 
+# ------------------------------------------------------------------ tests de charge (phase 10)
+def derniere_analyse_k6(profil: str) -> dict:
+    """Analyse la plus récente d'un profil (écrite par scripts/test_charge.py)."""
+    fichiers = sorted(RESULTATS_K6.glob(f"{profil}-*-analyse.json"))
+    if not fichiers:
+        sys.exit(f"aucune analyse k6 pour le profil {profil} : lancer scripts/test_charge.py {profil}")
+    return json.loads(fichiers[-1].read_text(encoding="utf-8"))
+
+
+def periode_k6(analyse: dict) -> tuple[int, int]:
+    """Période du test en millisecondes, élargie : 1 min avant, 4 min après (délais « for » des alertes)."""
+    debut = time.mktime(time.strptime(analyse["debut"], "%Y-%m-%dT%H:%M:%S"))
+    fin = time.mktime(time.strptime(analyse["fin"], "%Y-%m-%dT%H:%M:%S"))
+    return int((debut - 60) * 1000), int((fin + 240) * 1000)
+
+
+def sortie_terminal_k6(texte: str) -> str:
+    """Sortie de k6 telle qu'un terminal l'affiche à la fin : la barre de progression se
+    réécrit sur place dans un vrai terminal, on n'en garde donc que la dernière position.
+    Les lignes de docker compose (« Container … ») sont retirées."""
+    lignes = [l for l in texte.splitlines() if not l.lstrip().startswith("Container ")]
+    progression = [i for i, l in enumerate(lignes) if l.startswith("running (")]
+    if progression:
+        garder = set(range(len(lignes))) - {i for p in progression[:-1] for i in (p, p + 1)}
+        lignes = [l for i, l in enumerate(lignes) if i in garder]
+    # Messages d'erreur répétés (un par itération interrompue) : les 2 premiers, puis le
+    # nombre de lignes masquées (ajout signalé entre crochets, absent de la sortie de k6).
+    regroupees, serie = [], 0
+    for l in lignes + [""]:
+        if 'level=error' in l and "thresholds" not in l:
+            serie += 1
+            if serie <= 2:
+                regroupees.append(l)
+            continue
+        if serie > 2:
+            regroupees.append(f"[… {serie - 2} autres messages d'erreur du même type masqués pour la capture …]")
+        serie = 0
+        regroupees.append(l)
+    lignes = regroupees[:-1]
+    debut = next((i for i, l in enumerate(lignes) if "Grafana" in l and "/‾‾/" in l), 0)
+    # Lignes vides laissées par la barre de progression : deux au plus à la suite.
+    return re.sub(r"\n{4,}", "\n\n\n", "\n".join(lignes[max(debut - 1, 0):])).strip("\n")
+
+
+def capture_terminal_k6(page: Page, analyse: dict, nom: str) -> None:
+    """Rendu, dans une fenêtre de terminal, de la sortie réelle de k6 enregistrée par
+    scripts/test_charge.py (load-tests/k6/results/<testid>.txt)."""
+    import html
+    texte = sortie_terminal_k6((RESULTATS_K6 / f"{analyse['testid']}.txt").read_text(encoding="utf-8"))
+    commande = f"PS C:\\Projets\\devsecops-webmail&gt; python scripts/test_charge.py {analyse['profil']}"
+    page.set_viewport_size({"width": 1100, "height": 400})
+    page.set_content(f"""<html><body style="margin:0;background:#1e1e1e;display:inline-block;min-width:100%">
+      <div style="background:#2d2d2d;color:#ddd;font:13px Segoe UI,sans-serif;padding:6px 12px">
+        Windows PowerShell — {analyse['testid']}</div>
+      <pre style="margin:0;padding:12px 16px;color:#d4d4d4;font:13px/1.35 'Cascadia Mono',Consolas,monospace;
+        white-space:pre">{commande}\n{html.escape(texte)}</pre></body></html>""")
+    page.wait_for_timeout(500)
+    capturer(page, nom)
+    page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
+
+
+def capture_tableau_k6(page: Page, uid: str, nom: str, analyse: dict) -> None:
+    """Tableau de bord sur toute sa hauteur, sur la période d'un test (variable testid fixée)."""
+    debut, fin = periode_k6(analyse)
+    page.goto(f"{GRAFANA}/d/{uid}?orgId=1&from={debut}&to={fin}&var-testid={analyse['testid']}&kiosk")
+    page.locator(".react-grid-layout, [data-testid='dashboard-grid']").first.wait_for(timeout=30000)
+    page.wait_for_timeout(2000)
+    hauteur = page.evaluate("""() => Math.max(document.documentElement.scrollHeight,
+        ...[...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 5
+            && getComputedStyle(e).overflowY.match(/auto|scroll/)).map(e => e.scrollHeight + e.getBoundingClientRect().top))""")
+    page.set_viewport_size({"width": LARGEUR, "height": int(hauteur) + 20})
+    page.wait_for_timeout(1500)
+    page.locator("[aria-label='Panel loading bar']").first.wait_for(state="detached", timeout=30000)
+    page.wait_for_timeout(3000)
+    capturer(page, nom)
+    page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
+
+
+def captures_k6(page: Page) -> None:
+    charge, stress, pic = (derniere_analyse_k6(p) for p in ("charge", "stress", "pic"))
+    capture_terminal_k6(page, charge, "37-k6-terminal-charge.png")
+    capture_terminal_k6(page, stress, "38-k6-terminal-stress.png")
+    capture_tableau_k6(page, "dsw-k6", "39-dashboard-k6-stress.png", stress)
+    capture_tableau_k6(page, "dsw-application", "40-dashboard-application-stress.png", stress)
+    capture_tableau_k6(page, "dsw-infrastructure", "41-dashboard-infrastructure-stress.png", stress)
+    capture_tableau_k6(page, "dsw-k6", "42-dashboard-k6-pic.png", pic)
+
+
+def capture_alerte_serveur_mail(page: Page) -> None:
+    """Alerte ServeurMailIndisponible en cours (GreenMail à court de mémoire après le stress)."""
+    page.goto(PROMETHEUS + "/alerts")
+    page.get_by_text("ServeurMailIndisponible").first.wait_for()
+    page.wait_for_timeout(1500)
+    for bouton in page.locator("button.mantine-Accordion-control").all():
+        if "ServeurMailIndisponible" in bouton.inner_text():
+            bouton.click()
+            page.wait_for_timeout(300)
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(1000)
+    capturer(page, "43-prometheus-alerte-serveur-mail.png")
+    capture_tableau_haut(page, "dsw-infrastructure", "44-dashboard-infrastructure-serveur-mail.png", 900)
+
+
 # ------------------------------------------------------------------ alerting
 def capture_alertes_prometheus(page: Page) -> None:
     """Page Alerts de Prometheus, limitée aux règles déclenchées, détails dépliés."""
@@ -446,7 +564,7 @@ def main() -> None:
     parser.add_argument("--attente", type=int, default=30, help="secondes d'attente après le trafic (défaut : 30)")
     parser.add_argument("--visible", action="store_true", help="afficher le navigateur")
     parser.add_argument("--seulement", help="captures à prendre, séparées par des virgules, parmi : "
-                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO) + " (défaut : les 4 premières)")
+                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6) + " (défaut : les 4 premières)")
     parser.add_argument("--rapport-zap-avant", default="reports/zap-avant/zap-report.html",
                         help="rapport HTML ZAP avant corrections (capture 23)")
     parser.add_argument("--rapport-zap", default="reports/zap-local/zap-report.html",
@@ -454,7 +572,7 @@ def main() -> None:
     parser.add_argument("--depuis", default="now-1h", help="début de période des captures DAST (défaut : now-1h)")
     args = parser.parse_args()
     cles = args.seulement.split(",") if args.seulement else list(CAPTURES_DEFAUT)
-    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO)
+    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6)
     if inconnues:
         parser.error(f"capture inconnue : {', '.join(sorted(inconnues))}")
 
@@ -481,7 +599,7 @@ def main() -> None:
                 capture_rapport_zap(page, RACINE / args.rapport_zap_avant, "23-zap-rapport-avant-corrections.png")
                 capture_rapport_zap(page, RACINE / args.rapport_zap, "29-zap-rapport-apres-corrections.png")
             if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes", "loki-zap", "dashboards-zap",
-                "defectdojo", "correction"} & set(cles):
+                "defectdojo", "correction", "k6", "alerte-mail"} & set(cles):
                 connexion_grafana(page, env)
             if "loki" in cles:
                 visite_fraiche(navigateur, env)
@@ -513,6 +631,10 @@ def main() -> None:
             if "correction" in cles:
                 capture_tableau_haut(page, "dsw-securite", "35-dashboard-securite-apres-correction.png", 1750)
                 capture_mail_securite(navigateur, env, "[RÉSOLU]", "36-mail-vulnerabilite-resolue.png")
+            if "k6" in cles:
+                captures_k6(page)
+            if "alerte-mail" in cles:
+                capture_alerte_serveur_mail(page)
         except PWTimeout as exc:
             page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
             sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")

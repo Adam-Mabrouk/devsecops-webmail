@@ -79,17 +79,32 @@ def lire_env() -> dict[str, str]:
 # ------------------------------------------------------------ boîte de test
 def reinitialiser_boite(env: dict[str, str]) -> None:
     adresse = f"{env['TEST_USER_LOGIN']}@{env['MAIL_DOMAIN']}"
-    with imaplib.IMAP4("127.0.0.1", 3143) as imap:
-        imap.login(adresse, env["TEST_USER_PASSWORD"])
-        supprimes = 0
-        for dossier in ("INBOX", "Sent"):
-            if imap.select(dossier)[0] != "OK":
-                continue
-            _, ids = imap.search(None, "ALL")
-            if ids[0]:
-                supprimes += len(ids[0].split())
-                imap.store("1:*", "+FLAGS", "\\Deleted")
-                imap.expunge()
+    supprimes = 0
+    # Par lots de 200, avec reprise : après un stress, GreenMail coupe la connexion sur un
+    # « STORE 1:* » portant sur plus de 1 000 messages (constaté).
+    for _ in range(20):
+        try:
+            with imaplib.IMAP4("127.0.0.1", 3143) as imap:
+                imap.login(adresse, env["TEST_USER_PASSWORD"])
+                restants = 0
+                for dossier in ("INBOX", "Sent"):
+                    if imap.select(dossier)[0] != "OK":
+                        continue
+                    _, ids = imap.search(None, "ALL")
+                    n = len(ids[0].split())
+                    if n:
+                        lot = min(n, 200)
+                        imap.store(f"1:{lot}", "+FLAGS", "\\Deleted")
+                        imap.expunge()
+                        supprimes += lot
+                        restants += n - lot
+                if not restants:
+                    break
+        except (imaplib.IMAP4.abort, OSError) as exc:
+            journal(f"IMAP : {exc}, nouvel essai")
+            time.sleep(3)
+    else:
+        sys.exit("impossible de vider la boîte de test")
     msg = EmailMessage()
     msg["From"], msg["To"] = f"alertes@{env['MAIL_DOMAIN']}", adresse
     msg["Subject"] = "Bienvenue (e-mail de départ du test de charge)"

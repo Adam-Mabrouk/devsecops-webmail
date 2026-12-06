@@ -103,7 +103,10 @@ function verifier(r, etape, controles) {
 function extraire(texte, motif, quoi) {
   const m = texte && texte.match(motif);
   if (!m) {
-    fail(`${quoi} introuvable`);
+    // Compté, sans message : sous forte charge, un message par itération noierait la
+    // sortie (127 000 lignes au premier stress). Le parcours s'arrête là (voir appelant).
+    echecs.add(1, { etape: quoi });
+    return null;
   }
   return m[1];
 }
@@ -140,6 +143,9 @@ export default function () {
     'connexion : formulaire présent': (x) => (x.body || '').includes('id="rcmloginuser"'),
   });
   const tokenLogin = extraire(r.body, /name="_token" value="([^"]+)"/, 'jeton _token de la page de connexion');
+  if (!tokenLogin) {
+    return; // page de connexion sans formulaire (page d'erreur) : parcours interrompu
+  }
   sleep(REFLEXION);
 
   // 2. Connexion : 302 vers la boîte de réception (redirection suivie par k6).
@@ -155,6 +161,9 @@ export default function () {
   }
   // Jeton des requêtes de la session (différent de celui de la page de connexion).
   const jeton = extraire(r.body, /"request_token":"([^"]+)"/, 'request_token de la session');
+  if (!jeton) {
+    return;
+  }
   sleep(REFLEXION);
 
   // 3. Liste de la boîte de réception (comme le navigateur, en AJAX).
@@ -183,6 +192,9 @@ export default function () {
   });
   const idRedaction = extraire(r.body, /"compose_id":"([^"]+)"/, 'compose_id');
   const identite = extraire(r.body, /name="_from"[^>]*>\s*<option value="(\d+)"/, 'identité _from');
+  if (!idRedaction || !identite) {
+    return;
+  }
   sleep(REFLEXION * 2); // le temps d'écrire
 
   // 5b. Envoi (formulaire de rédaction, réponse dans une iframe : _framed=1).

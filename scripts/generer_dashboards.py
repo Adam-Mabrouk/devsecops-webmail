@@ -262,7 +262,8 @@ def infrastructure() -> Tableau:
            taille_texte=(12, 26))
     t.stat("Services applicatifs (sondes blackbox)", 10, 6,
            [cible('max by (cible) (probe_success{cible!=""})', "{{cible}}")],
-           description="HTTP : Traefik, Roundcube, Loki, Tempo. TCP : SMTP (3025), IMAP (3143), PostgreSQL (5432).",
+           description="HTTP : Traefik, Roundcube, Loki, Tempo. IMAP et SMTP : une commande doit aboutir (CAPABILITY, EHLO), "
+                       "pas seulement la connexion TCP (phase 10). TCP : PostgreSQL (5432).",
            seuils_=((None, "red"), (1, "green")), correspondances=UP_DOWN, texte="value_and_name",
            taille_texte=(12, 26))
 
