@@ -9,6 +9,28 @@ modules:
       follow_redirects: true
       preferred_ip_protocol: ip4
 
+  # Sonde de contenu de la page de connexion (phase 10, optimisation). Le stress a montré que,
+  # quand PostgreSQL refuse les connexions (« too many clients »), Roundcube renvoie une page
+  # d'erreur en HTTP 200 : http_2xx restait verte et la disponibilité affichée était de 100 %.
+  # Reproduit en saturant PostgreSQL : <title>Internal Error</title>, « Oops... something went
+  # wrong! », sans formulaire. On exige donc le formulaire de connexion (champ rcmloginuser,
+  # que la page n'affiche qu'après avoir ouvert une session en base) et l'absence des textes
+  # d'erreur connus de Roundcube (erreur fatale, erreur de base de données, en/fr).
+  http_webmail_contenu:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      follow_redirects: true
+      preferred_ip_protocol: ip4
+      fail_if_body_matches_regexp:
+        - "Oops\\.\\.\\. something went wrong"
+        - "<title>Internal Error</title>"
+        - "DATABASE ERROR|Unable to connect to the database|Erreur de base de donn"
+      fail_if_body_not_matches_regexp:
+        - 'id="rcmloginuser"'
+
   tcp_connect:
     prober: tcp
     timeout: 5s

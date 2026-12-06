@@ -40,6 +40,16 @@ Captures des tests de charge (phase 10), sur demande, après scripts/test_charge
 --seulement mail-latence, après un pic qui a déclenché LatenceP95Elevee :
   45-mail-alerte-latence-pic.png  E-mail « Latence p95 élevée » dans la boîte alertes@
 
+Optimisation guidée par l'observabilité (phase 10) : --seulement optimisation compare deux
+stress côte à côte (--k6-avant TESTID, par défaut le plus ancien ; après = le plus récent) ;
+--seulement page-erreur --depuis <ms> --jusqua <ms> sur la période de l'incident provoqué
+(PostgreSQL saturé).
+  46-k6-avant-apres-charge-reponse.png   Vue d'ensemble, VU, débit et latence : avant | après
+  47-k6-avant-apres-plateforme.png       CPU et mémoire des conteneurs : avant | après
+  48-dashboard-application-page-erreur.png  Sondes : HTTP verte, sonde de contenu en échec
+  49-mail-alerte-page-erreur.png  E-mail « Webmail en erreur (page de connexion inutilisable) »
+  50-k6-terminal-stress-apres.png Sortie de k6, stress après corrections
+
 Prérequis : les piles app et observability sont démarrées, fichier .env présent.
 Utilisation (depuis la racine du dépôt) :
   .venv\\Scripts\\python scripts/captures.py              # génère du trafic puis capture (01 à 07)
@@ -84,7 +94,7 @@ CAPTURES_DAST = ("zap-rapport", "loki-zap", "dashboards-zap")
 # « correction » après le réimport qui la clôt (voir docs/scenarios-demo.md).
 CAPTURES_DEFECTDOJO = ("defectdojo", "correction")
 # Phase 10 (tests de charge k6) : après scripts/test_charge.py.
-CAPTURES_K6 = ("k6", "alerte-mail", "mail-latence")
+CAPTURES_K6 = ("k6", "alerte-mail", "mail-latence", "optimisation", "page-erreur")
 RESULTATS_K6 = RACINE / "load-tests" / "k6" / "results"
 DEFECTDOJO = "http://127.0.0.1:8081"
 # Requêtes de ZAP, reconnues à leur User-Agent (option -config de deploy-dast.yml).
@@ -497,6 +507,97 @@ def captures_k6(page: Page) -> None:
     capture_tableau_k6(page, "dsw-k6", "42-dashboard-k6-pic.png", pic)
 
 
+def image_lignes(page: Page, uid: str, de: str, jusqua: str | None, debut: int, fin: int,
+                 testid: str | None = None) -> bytes:
+    """Image (PNG) des rangées d'un tableau de bord comprises entre le titre de rangée « de »
+    et celui de « jusqua » (exclu ; None = jusqu'en bas), sur une période donnée (ms)."""
+    url = f"{GRAFANA}/d/{uid}?orgId=1&from={debut}&to={fin}&kiosk"
+    if testid:
+        url += f"&var-testid={testid}"
+    page.goto(url)
+    page.locator(".react-grid-layout, [data-testid='dashboard-grid']").first.wait_for(timeout=30000)
+    page.wait_for_timeout(2000)
+    hauteur = page.evaluate("""() => Math.max(document.documentElement.scrollHeight,
+        ...[...document.querySelectorAll('*')].filter(e => e.scrollHeight > e.clientHeight + 5
+            && getComputedStyle(e).overflowY.match(/auto|scroll/)).map(e => e.scrollHeight + e.getBoundingClientRect().top))""")
+    page.set_viewport_size({"width": LARGEUR, "height": int(hauteur) + 20})
+    page.wait_for_timeout(1500)
+    page.locator("[aria-label='Panel loading bar']").first.wait_for(state="detached", timeout=30000)
+    page.wait_for_timeout(3000)
+    y0 = page.get_by_text(de, exact=True).first.bounding_box()["y"] - 6
+    y1 = (page.get_by_text(jusqua, exact=True).first.bounding_box()["y"] - 6) if jusqua else int(hauteur)
+    image = page.screenshot(clip={"x": 0, "y": y0, "width": LARGEUR, "height": y1 - y0})
+    page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
+    return image
+
+
+def composer_cote_a_cote(page: Page, images: list[tuple[str, str, bytes]], nom: str) -> None:
+    """Assemble des images côte à côte, chacune sous un bandeau (titre, sous-titre)."""
+    import base64
+    import html
+    colonnes = "".join(
+        f"""<div style="width:{LARGEUR}px"><div style="background:{'#7a2e2e' if i == 0 else '#2e6b3a'};color:#fff;
+          padding:10px 16px;font:600 22px Segoe UI,sans-serif">{html.escape(titre)}
+          <div style="font:400 15px Segoe UI,sans-serif;opacity:.9">{html.escape(sous_titre)}</div></div>
+          <img style="display:block" src="data:image/png;base64,{base64.b64encode(img).decode()}"></div>"""
+        for i, (titre, sous_titre, img) in enumerate(images))
+    page.set_viewport_size({"width": len(images) * (LARGEUR + 20), "height": 400})
+    page.set_content(f"""<html><body style="margin:0;background:#111217;display:inline-block">
+      <div style="display:flex;gap:20px;padding:0 0 0 0">{colonnes}</div></body></html>""")
+    page.wait_for_timeout(800)
+    capturer(page, nom)
+    page.set_viewport_size({"width": LARGEUR, "height": HAUTEUR})
+
+
+def captures_optimisation(page: Page, testid_avant: str | None) -> None:
+    """Stress avant et après les corrections de la phase 10, côte à côte."""
+    if testid_avant:
+        avant = json.loads((RESULTATS_K6 / f"{testid_avant}-analyse.json").read_text(encoding="utf-8"))
+    else:
+        avant = json.loads(sorted(RESULTATS_K6.glob("stress-*-analyse.json"))[0].read_text(encoding="utf-8"))
+    apres = derniere_analyse_k6("stress")
+    if apres["testid"] == avant["testid"]:
+        sys.exit("un seul stress analysé : lancer scripts/test_charge.py stress --vider-paliers")
+    bandeaux = [("AVANT", "Apache 150 processus / PostgreSQL 100 connexions ; GreenMail : tas 192 Mio, "
+                          "ramasse-miettes Serial ; boîte jamais vidée"),
+                ("APRÈS", "Apache 80 processus / PostgreSQL 100 connexions ; GreenMail : tas 640 Mio, "
+                          "ramasse-miettes G1 ; boîte allégée à chaque palier")]
+    for (de, jusqua), nom in ((("Vue d'ensemble (période affichée)", "Détail par étape du parcours"),
+                               "46-k6-avant-apres-charge-reponse.png"),
+                              (("Effet sur la plateforme", None), "47-k6-avant-apres-plateforme.png")):
+        images = []
+        for (titre, sous_titre), analyse in zip(bandeaux, (avant, apres)):
+            debut, fin = periode_k6(analyse)
+            images.append((f"{titre} — {analyse['testid']}", sous_titre,
+                           image_lignes(page, "dsw-k6", de, jusqua, debut, fin, analyse["testid"])))
+        composer_cote_a_cote(page, images, nom)
+    capture_terminal_k6(page, apres, "50-k6-terminal-stress-apres.png")
+
+
+def capture_page_erreur(page: Page, debut: str, fin: str) -> None:
+    """Rangée « Disponibilité » du tableau Application pendant l'incident provoqué."""
+    image = image_lignes(page, "dsw-application", "Disponibilité (sondes blackbox)", "Connexions au webmail",
+                         int(debut), int(fin))
+    (SORTIE / "48-dashboard-application-page-erreur.png").write_bytes(image)
+    print("  -> docs/captures/48-dashboard-application-page-erreur.png")
+
+
+def capture_mail_alerte(navigateur, env: dict[str, str], motifs: tuple[str, ...], nom: str) -> None:
+    """E-mail d'alerte (boîte alertes@) dont le sujet contient tous les motifs."""
+    contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
+    page = contexte.new_page()
+    page.goto(WEBMAIL + "/")
+    page.fill("#rcmloginuser", f"alertes@{env['MAIL_DOMAIN']}")
+    page.fill("#rcmloginpwd", env["ALERT_MAILBOX_PASSWORD"])
+    page.click("#rcmloginsubmit")
+    page.wait_for_url(re.compile(r"_task=mail"), timeout=15000)
+    page.locator("#messagelist tbody tr").first.wait_for()
+    page.wait_for_load_state("networkidle")
+    ouvrir_mail(page, *motifs)
+    capturer(page, nom)
+    contexte.close()
+
+
 def capture_mail_latence(navigateur, env: dict[str, str]) -> None:
     """E-mail d'alerte LatenceP95Elevee envoyé pendant le test de pic (boîte alertes@)."""
     contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
@@ -597,7 +698,10 @@ def main() -> None:
                         help="rapport HTML ZAP avant corrections (capture 23)")
     parser.add_argument("--rapport-zap", default="reports/zap-local/zap-report.html",
                         help="rapport HTML ZAP après corrections (capture 29)")
-    parser.add_argument("--depuis", default="now-1h", help="début de période des captures DAST (défaut : now-1h)")
+    parser.add_argument("--depuis", default="now-1h",
+                        help="début de période des captures DAST et page-erreur (défaut : now-1h ; ms pour page-erreur)")
+    parser.add_argument("--jusqua", default="now", help="fin de période de la capture page-erreur (ms)")
+    parser.add_argument("--k6-avant", help="testid du stress « avant » (capture optimisation ; défaut : le plus ancien)")
     args = parser.parse_args()
     cles = args.seulement.split(",") if args.seulement else list(CAPTURES_DEFAUT)
     inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6)
@@ -627,7 +731,7 @@ def main() -> None:
                 capture_rapport_zap(page, RACINE / args.rapport_zap_avant, "23-zap-rapport-avant-corrections.png")
                 capture_rapport_zap(page, RACINE / args.rapport_zap, "29-zap-rapport-apres-corrections.png")
             if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes", "loki-zap", "dashboards-zap",
-                "defectdojo", "correction", "k6", "alerte-mail"} & set(cles):
+                "defectdojo", "correction", "k6", "alerte-mail", "optimisation", "page-erreur"} & set(cles):
                 connexion_grafana(page, env)
             if "loki" in cles:
                 visite_fraiche(navigateur, env)
@@ -665,6 +769,12 @@ def main() -> None:
                 capture_alerte_serveur_mail(page)
             if "mail-latence" in cles:
                 capture_mail_latence(navigateur, env)
+            if "optimisation" in cles:
+                captures_optimisation(page, args.k6_avant)
+            if "page-erreur" in cles:
+                capture_page_erreur(page, args.depuis, args.jusqua)
+                capture_mail_alerte(navigateur, env, ("[ALERTE CRITICAL]", "Webmail en erreur"),
+                                    "49-mail-alerte-page-erreur.png")
         except PWTimeout as exc:
             page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
             sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")

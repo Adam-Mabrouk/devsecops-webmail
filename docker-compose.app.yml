@@ -9,6 +9,9 @@ services:
     image: postgres:17.12-alpine
     restart: unless-stopped
     mem_limit: 512m           # référence de l'alerte « mémoire élevée » (85 % de la limite)
+    # max_connections explicite (valeur par défaut) : il borne MaxRequestWorkers d'Apache dans
+    # app/Dockerfile (80, marge comprise ; phase 10, optimisation). Modifier les deux ensemble.
+    command: ["postgres", "-c", "max_connections=100"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?Définir POSTGRES_DB dans .env}
       POSTGRES_USER: ${POSTGRES_USER:?Définir POSTGRES_USER dans .env}
@@ -27,8 +30,18 @@ services:
     # GreenMail fournit SMTP + IMAP (MailHog n'a pas d'IMAP, indispensable à Roundcube).
     image: greenmail/standalone:2.1.16
     restart: unless-stopped
-    mem_limit: 768m
+    # Phase 10 (optimisation) : sans réglage, la JVM prenait un tas de 192 Mio (25 % de la limite)
+    # et le ramasse-miettes Serial (un seul thread). Pendant le stress, le tas plein (GreenMail
+    # garde tous les e-mails en mémoire) a bloqué un cœur en ramasse-miettes, puis provoqué des
+    # OutOfMemoryError. Tas fixé à 640 Mio (-Xms = -Xmx : pas de redimensionnement en charge),
+    # ramasse-miettes G1 (parallèle et concurrent), limite du conteneur portée à 1 Gio pour
+    # laisser ~380 Mio hors tas (threads, métaespace, tampons réseau).
+    mem_limit: 1g
     environment:
+      JAVA_OPTS: >-
+        -Djava.net.preferIPv4Stack=true
+        -Xms640m -Xmx640m
+        -XX:+UseG1GC
       # On remplace les options par défaut de l'image, qui désactivent l'authentification.
       # greenmail.users.login=email : on se connecte avec l'adresse complète.
       # Deux comptes : l'utilisateur de test et la boîte alertes@ qui reçoit les e-mails d'Alertmanager.

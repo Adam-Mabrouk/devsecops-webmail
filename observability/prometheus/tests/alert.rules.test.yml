@@ -28,6 +28,35 @@ tests:
                 Vérifier l'état des conteneurs traefik et roundcube (docker compose -f docker-compose.app.yml ps).
               dashboard: http://127.0.0.1:3000/d/dsw-application
 
+  # Page d'erreur en HTTP 200 (phase 10, optimisation) : la sonde HTTP reste bonne, la sonde
+  # de contenu échoue -> WebmailPageErreur après 1 min, et WebmailIndisponible ne part pas.
+  - interval: 15s
+    input_series:
+      - series: 'probe_success{job="blackbox-http", cible="Webmail (via Traefik)", instance="http://traefik:80/"}'
+        values: "1 1 1 1 1 1 1 1 1"
+      - series: 'probe_success{job="blackbox-webmail-contenu", cible="Webmail (page de connexion fonctionnelle)", instance="http://traefik:80/?_task=login"}'
+        values: "1 1 0 0 0 0 0 0 0"
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: WebmailPageErreur
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WebmailIndisponible
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WebmailPageErreur
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: webmail, job: blackbox-webmail-contenu,
+                         cible: "Webmail (page de connexion fonctionnelle)", instance: "http://traefik:80/?_task=login"}
+            exp_annotations:
+              titre: Webmail en erreur (page de connexion inutilisable)
+              resume: "La sonde « Webmail (page de connexion fonctionnelle) » échoue depuis plus d'une minute : le webmail répond, mais sans formulaire de connexion."
+              description: >-
+                Roundcube renvoie une page d'erreur (souvent en HTTP 200, invisible pour la sonde HTTP et le taux de 5xx).
+                Cause la plus fréquente : base de données saturée ou injoignable. Chercher « too many clients » dans les
+                logs de db et « DB Error » dans ceux de roundcube (Loki).
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+
   # Serveur mail (phase 10) : la sonde IMAP applicative échoue (GreenMail à court de mémoire,
   # port encore ouvert) -> alerte critique après 1 min ; la sonde SMTP reste bonne -> rien pour elle.
   - interval: 15s

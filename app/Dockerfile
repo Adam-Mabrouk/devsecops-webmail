@@ -41,6 +41,18 @@ RUN set -eux; \
     printf 'ServerTokens Prod\nServerSignature Off\n' > /etc/apache2/conf-available/zz-masquage.conf; \
     a2enconf zz-masquage
 
+# Nombre maximal de processus Apache aligné sur PostgreSQL (phase 10, optimisation).
+# Roundcube ouvre une connexion à la base par requête HTTP : avec 150 processus Apache pour
+# max_connections = 100, le stress a produit 136 391 refus « too many clients », que Roundcube
+# transforme en pages d'erreur renvoyées en HTTP 200. 80 processus laissent une marge de
+# 17 connexions sous les 97 disponibles (100 - 3 réservées au superutilisateur) pour
+# l'administration et la maintenance. Au-delà, les requêtes attendent dans la file d'Apache
+# (ListenBacklog) au lieu d'échouer. 80 processus tiennent aussi dans les 512 Mio du conteneur.
+# À modifier avec max_connections (docker-compose.app.yml, service db).
+RUN set -eux; \
+    sed -i 's/^\(\s*MaxRequestWorkers\s\+\)150$/\180/' /etc/apache2/mods-available/mpm_prefork.conf; \
+    grep -Eq '^\s*MaxRequestWorkers\s+80$' /etc/apache2/mods-available/mpm_prefork.conf
+
 # Les fichiers *.php de /var/roundcube/config/ sont inclus automatiquement
 # par le script de démarrage de l'image officielle.
 COPY config/custom.inc.php /var/roundcube/config/custom.inc.php

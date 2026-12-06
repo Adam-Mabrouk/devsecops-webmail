@@ -51,7 +51,7 @@ python scripts/test_charge.py smoke          # ou charge, stress, pic (plusieurs
 python scripts/test_charge.py --analyser <testid>   # tableau des résultats, global et par palier
 ```
 
-k6 tourne dans un conteneur (`grafana/k6`) et envoie ses métriques à Prometheus : tableau de bord Grafana « Tests de charge k6 ». Après un stress, GreenMail peut rester à court de mémoire (alerte `ServeurMailIndisponible`) : `docker compose -f docker-compose.app.yml restart mailserver`.
+k6 tourne dans un conteneur (`grafana/k6`) et envoie ses métriques à Prometheus : tableau de bord Grafana « Tests de charge k6 ». Après un stress, GreenMail peut rester à court de mémoire (alerte `ServeurMailIndisponible`) : `docker compose -f docker-compose.app.yml restart mailserver`. Stress avec la boîte allégée à chaque palier : `python scripts/test_charge.py stress --vider-paliers` (comparaison avant/après : `docs/rapport.md`, phase 10, section 8).
 
 | Interface | URL | Identifiants |
 |---|---|---|

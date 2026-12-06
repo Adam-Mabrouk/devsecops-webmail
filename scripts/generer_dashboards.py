@@ -368,9 +368,11 @@ def application() -> Tableau:
                   f"/ {total} or vector(0)")], "percent",
            seuils_=((None, "green"), (10, "orange"), (25, "red")), decimales=2, sparkline=True)
     t.stat("Disponibilité du webmail (période)", 4, 5,
-           [cible('100 * avg(avg_over_time(probe_success{instance="http://traefik:80/"}[$__range]))', instant=True)],
+           [cible('100 * avg(avg_over_time(probe_success{job="blackbox-webmail-contenu"}[$__range]))', instant=True)],
            "percent", seuils_=((None, "red"), (99, "orange"), (99.9, "green")), decimales=2,
-           description="Part des sondes HTTP réussies sur le parcours utilisateur (via Traefik) sur la période affichée.")
+           description="Part des sondes réussies sur la page de connexion (via Traefik) sur la période affichée. "
+                       "La sonde exige le formulaire de connexion : une page d'erreur renvoyée en HTTP 200 "
+                       "(base de données saturée) compte comme une indisponibilité (phase 10).")
     t.stat("Connexions (période)", 4, 5,
            [cible(f'sum(increase({connexions("success")}[$__range])) or vector(0)', "Réussies",
                   instant=True),

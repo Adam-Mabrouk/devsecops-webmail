@@ -338,3 +338,101 @@ Point de rupture : **entre 40 VU** (36 req/s, p95 = 390 ms) **et 60 VU** (15,6 r
 ![Infrastructure pendant l'incident GreenMail](captures/44-dashboard-infrastructure-serveur-mail.png)
 
 ![E-mail d'alerte de latence](captures/45-mail-alerte-latence-pic.png)
+
+
+## Phase 10 (suite) — Optimisation guidée par l'observabilité
+
+Même profil `stress` (paliers de 2 min de 20 à 200 VU), même état de départ (boîte réinitialisée, 1 e-mail). Sorties brutes de `scripts/test_charge.py` (`load-tests/k6/results/<testid>-analyse.md`). Analyse : `docs/rapport.md`, phase 10, section 8.
+
+### Avant les corrections (`python scripts/test_charge.py --analyser stress-20261206-113459`)
+
+Réanalyse du stress initial avec le comptage des journaux (même conteneurs, avant leur recréation).
+
+#### stress-20261206-113459 (2026-12-06T12:35:03 → 2026-12-06T12:52:23)
+
+| VU max | Requêtes | Req/s | p50 | p95 | p99 | max | Erreurs HTTP | Checks OK | Itérations | E-mails |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 200 | 158855 | 151.3 | 124 ms | 395 ms | 14 038 ms | 60 096 ms | 0.15 % | 53.43 % | 137153 | 1059 |
+
+p95 vue par Traefik : 458 ms
+
+| Conteneur | CPU max (% d'un cœur) | RAM max | Limite | Processus max | OOM |
+|---|---:|---:|---:|---:|---:|
+| Roundcube | 209 % | 511 Mio | 512 Mio | 153 | 0 |
+| PostgreSQL | 195 % | 239 Mio | 512 Mio | 129 | 0 |
+| Traefik | 50 % | 134 Mio | 256 Mio | 1 | 0 |
+| GreenMail | 106 % | 311 Mio | 768 Mio | 2 | 0 |
+
+Journaux : 136391 refus « too many clients » (PostgreSQL), 2 OutOfMemoryError (GreenMail)
+
+Alertes déclenchées : CpuConteneurEleve (db), CpuConteneurEleve (mailserver), CpuConteneurEleve (roundcube), ForceBruteConnexion (roundcube), LatenceP95Elevee (roundcube), MemoireConteneurElevee (roundcube)
+
+| Palier | VU | Req/s | p50 | p95 | p99 | Erreurs HTTP | Échecs fonct. | CPU Roundcube | RAM Roundcube | CPU PostgreSQL | CPU GreenMail | RAM GreenMail | Processus Roundcube | « too many clients » | SLO |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 20 VU | 22 | 18.2 | 223 ms | 377 ms | 416 ms | 0.00 % | 0 | 30 % | 126 Mio | 36 % | 6 % | 240 Mio | 14 | 0 | ✅ |
+| 40 VU | 42 | 36.3 | 219 ms | 390 ms | 419 ms | 0.00 % | 0 | 51 % | 160 Mio | 55 % | 15 % | 282 Mio | 20 | 0 | ✅ |
+| 60 VU | 60 | 15.6 | 962 ms | 12 266 ms | 20 080 ms | 0.00 % | 0 | 52 % | 381 Mio | 57 % | 106 % | 300 Mio | 62 | 0 | ❌ |
+| 80 VU | 82 | 95.1 | 28 ms | 249 ms | 36 919 ms | 0.78 % | 5258 | 30 % | 510 Mio | 47 % | 102 % | 305 Mio | 115 | 5335 | ❌ |
+| 100 VU | 103 | 271.6 | 131 ms | 323 ms | 991 ms | 0.01 % | 15214 | 164 % | 508 Mio | 191 % | 77 % | 307 Mio | 151 | 28007 | ❌ |
+| 130 VU | 133 | 273.0 | 117 ms | 323 ms | 1 865 ms | 0.17 % | 15148 | 176 % | 505 Mio | 194 % | 72 % | 311 Mio | 151 | 28601 | ❌ |
+| 160 VU | 165 | 286.9 | 127 ms | 344 ms | 9 068 ms | 0.16 % | 15660 | 183 % | 510 Mio | 185 % | 74 % | 306 Mio | 153 | 31723 | ❌ |
+| 200 VU | 200 | 300.5 | 125 ms | 347 ms | 15 957 ms | 0.08 % | 16077 | 195 % | 509 Mio | 191 % | 76 % | 304 Mio | 152 | 32492 | ❌ |
+
+Premier palier hors objectifs (p95 ≥ 800 ms ou erreurs ≥ 1 %) : 60 VU
+
+### Après les corrections (`python scripts/test_charge.py stress --vider-paliers`)
+
+Apache `MaxRequestWorkers` 80, PostgreSQL `max_connections` 100, GreenMail `-Xms640m -Xmx640m -XX:+UseG1GC` (limite 1 Gio), boîte allégée au début de chaque palier.
+
+#### stress-20261206-124410 (2026-12-06T13:44:15 → 2026-12-06T14:01:05)
+
+| VU max | Requêtes | Req/s | p50 | p95 | p99 | max | Erreurs HTTP | Checks OK | Itérations | E-mails |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 200 | 216916 | 212.6 | 14 ms | 357 ms | 1 168 ms | 60 071 ms | 82.22 % | 11.12 % | 181476 | 3240 |
+
+p95 vue par Traefik : 1 030 ms
+
+| Conteneur | CPU max (% d'un cœur) | RAM max | Limite | Processus max | OOM |
+|---|---:|---:|---:|---:|---:|
+| Roundcube | 199 % | 497 Mio | 512 Mio | 86 | 0 |
+| PostgreSQL | 246 % | 201 Mio | 512 Mio | 86 | 0 |
+| Traefik | 82 % | 122 Mio | 256 Mio | 2 | 0 |
+| GreenMail | 706 % | 776 Mio | 1 024 Mio | 2 | 0 |
+
+Journaux : 0 refus « too many clients » (PostgreSQL), 199 OutOfMemoryError (GreenMail)
+
+Alertes déclenchées : CpuConteneurEleve (db), CpuConteneurEleve (mailserver), CpuConteneurEleve (roundcube), ForceBruteConnexion (roundcube), LatenceP95Elevee (roundcube), MemoireConteneurElevee (roundcube), ServeurMailIndisponible (IMAP (GreenMail)), ServeurMailIndisponible (SMTP (GreenMail))
+
+| Palier | VU | Req/s | p50 | p95 | p99 | Erreurs HTTP | Échecs fonct. | CPU Roundcube | RAM Roundcube | CPU PostgreSQL | CPU GreenMail | RAM GreenMail | Processus Roundcube | « too many clients » | SLO |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 20 VU | 22 | 18.3 | 215 ms | 352 ms | 381 ms | 0.00 % | 0 | 22 % | 203 Mio | 25 % | 7 % | 571 Mio | 25 | 0 | ✅ |
+| 40 VU | 40 | 36.2 | 223 ms | 398 ms | 469 ms | 0.00 % | 0 | 60 % | 167 Mio | 62 % | 16 % | 535 Mio | 24 | 0 | ✅ |
+| 60 VU | 62 | 54.1 | 221 ms | 412 ms | 458 ms | 0.00 % | 0 | 73 % | 191 Mio | 84 % | 39 % | 683 Mio | 29 | 0 | ✅ |
+| 80 VU | 82 | 66.4 | 247 ms | 832 ms | 2 115 ms | 0.00 % | 0 | 123 % | 292 Mio | 133 % | 99 % | 746 Mio | 47 | 0 | ❌ |
+| 100 VU | 103 | 62.7 | 280 ms | 2 246 ms | 5 150 ms | 0.00 % | 0 | 147 % | 458 Mio | 157 % | 204 % | 759 Mio | 78 | 0 | ❌ |
+| 130 VU | 133 | 356.6 | 7 ms | 25 ms | 1 660 ms | 99.16 % | 48876 | 9 % | 495 Mio | 7 % | 705 % | 768 Mio | 85 | 0 | ❌ |
+| 160 VU | 165 | 938.3 | 4 ms | 15 ms | 30 ms | 99.71 % | 118197 | 11 % | 497 Mio | 16 % | 706 % | 769 Mio | 86 | 0 | ❌ |
+| 200 VU | 200 | 133.5 | 186 ms | 734 ms | 18 078 ms | 49.64 % | 4025 | 194 % | 497 Mio | 238 % | 432 % | 766 Mio | 85 | 0 | ❌ |
+
+Premier palier hors objectifs (p95 ≥ 800 ms ou erreurs ≥ 1 %) : 80 VU
+
+Journal de l'allègement de la boîte : 110, 452, 703 puis 930 e-mails supprimés dans INBOX au début des paliers 40, 60, 80 et 100 VU (0,8 à 11,4 s). Aux paliers suivants, GreenMail ne répondait plus (délais IMAP dépassés, sessions coupées) : aucun allègement n'a abouti.
+
+### Captures (optimisation)
+
+`.venv\Scripts\python scripts/captures.py --sans-trafic --seulement optimisation` (46, 47, 50) ; `--seulement page-erreur --depuis <ms> --jusqua <ms>` sur la période de l'incident provoqué (48, 49).
+
+![Avant / après : charge et réponse](captures/46-k6-avant-apres-charge-reponse.png)
+*46 — Tableau k6, avant | après : 1 065 → 3 252 e-mails envoyés ; plus d'échec avant 130 VU.*
+
+![Avant / après : effet sur la plateforme](captures/47-k6-avant-apres-plateforme.png)
+*47 — Avant | après : 153 → 86 processus Apache ; nouveau goulot : GreenMail à 706 % de CPU.*
+
+![Sonde de contenu pendant l'incident](captures/48-dashboard-application-page-erreur.png)
+*48 — PostgreSQL saturé : sonde de contenu en échec, sonde HTTP verte.*
+
+![E-mail WebmailPageErreur](captures/49-mail-alerte-page-erreur.png)
+*49 — E-mail d'alerte « Webmail en erreur (page de connexion inutilisable) » et sa résolution.*
+
+![k6 en terminal, stress après](captures/50-k6-terminal-stress-apres.png)
+*50 — Sortie de k6, stress après corrections.*

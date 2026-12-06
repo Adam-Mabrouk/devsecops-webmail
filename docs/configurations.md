@@ -549,6 +549,13 @@ Avant chaque profil : veille de Windows bloquée, boîte de test vidée par lots
 - `prometheus.yml` : jobs `blackbox-imap` et `blackbox-smtp` (mêmes labels `cible` qu'avant) ; `blackbox-tcp` ne sonde plus que PostgreSQL.
 - `alert.rules.yml` : `ServeurMailIndisponible` (`probe_success{job=~"blackbox-imap|blackbox-smtp"} == 0` pendant 1 min, critical) ; test unitaire dans `tests/alert.rules.test.yml`.
 
+### Sonde de contenu de la page de connexion (phase 10, optimisation)
+
+- `observability/blackbox/blackbox.yml` : module `http_webmail_contenu` (HTTP 200 exigé, `fail_if_body_not_matches_regexp` : `id="rcmloginuser"` ; `fail_if_body_matches_regexp` : « Oops... something went wrong », `<title>Internal Error</title>`, textes d'erreur de base de données en anglais et en français).
+- `prometheus.yml` : job `blackbox-webmail-contenu`, cible `http://traefik:80/?_task=login`, label `cible="Webmail (page de connexion fonctionnelle)"`.
+- `alert.rules.yml` : `WebmailPageErreur` (`probe_success{job="blackbox-webmail-contenu"} == 0` pendant 1 min, critical) ; test unitaire (sonde HTTP verte, sonde de contenu rouge : seule `WebmailPageErreur` part).
+- Tableau Application : la tuile « Disponibilité du webmail » utilise désormais cette sonde.
+
 ### `.github/workflows/deploy-dast.yml`
 
 | Job | Étapes |
@@ -558,4 +565,10 @@ Avant chaque profil : veille de Windows bloquée, boîte de test vidée par lots
 
 ### Captures (`scripts/captures.py`)
 
-`--seulement k6` (37 à 42), `--seulement alerte-mail` (43, 44, pendant l'alerte `ServeurMailIndisponible`), `--seulement mail-latence` (45, après un pic).
+`--seulement k6` (37 à 42), `--seulement alerte-mail` (43, 44, pendant l'alerte `ServeurMailIndisponible`), `--seulement mail-latence` (45, après un pic). `--seulement optimisation` (46, 47, 50 : stress avant | après côte à côte, `--k6-avant TESTID`), `--seulement page-erreur --depuis <ms> --jusqua <ms>` (48, 49).
+
+### Corrections de performance (phase 10, optimisation)
+
+- `app/Dockerfile` : `MaxRequestWorkers 80` (prefork), vérifié par `grep` à la construction.
+- `docker-compose.app.yml` : `db` lancé avec `-c max_connections=100` (à modifier avec `MaxRequestWorkers`) ; `mailserver` : `JAVA_OPTS` = `-Djava.net.preferIPv4Stack=true -Xms640m -Xmx640m -XX:+UseG1GC`, `mem_limit: 1g`.
+- `scripts/test_charge.py` : option `--vider-paliers` (INBOX réduite aux 100 plus récents et Sent vidé au début de chaque palier), comptage des « too many clients » et des `OutOfMemoryError` dans `docker logs`.
