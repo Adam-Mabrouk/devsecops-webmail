@@ -209,7 +209,50 @@ services:
       - loki
       - tempo
 
+  # ---------------------------------------------------------- Tests de charge
+  # Lancé à la demande (profil compose « charge »), jamais par « up » :
+  #   docker compose -f docker-compose.observability.yml run --rm -e PROFIL=charge k6
+  # PROFIL : smoke | charge | stress | pic (load-tests/k6/scenario.js).
+  # Les métriques partent dans Prometheus par remote write (histogrammes natifs) ;
+  # le résumé JSON de fin de test est écrit dans load-tests/k6/results/ (ignoré par Git).
+  k6:
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    profiles: [charge]
+    restart: "no"
+    security_opt: ["no-new-privileges:true"]
+    networks: [webmail]
+    mem_limit: 1g
+    read_only: true
+    labels:
+      webmail.tache-ponctuelle: "true"   # s'arrête normalement : ignoré par l'alerte ConteneurArrete
+    environment:
+      PROFIL: ${PROFIL:-smoke}
+      TESTID: ${TESTID:-}
+      CIBLE: http://traefik               # par Traefik, comme un utilisateur (Host « traefik » autorisé)
+      K6_UTILISATEUR: ${TEST_USER_LOGIN:?Définir TEST_USER_LOGIN dans .env}@${MAIL_DOMAIN:?Définir MAIL_DOMAIN dans .env}
+      K6_MOT_DE_PASSE: ${TEST_USER_PASSWORD:?Définir TEST_USER_PASSWORD dans .env}
+      K6_OUT: experimental-prometheus-rw
+      K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
+      K6_FEATURES: native-histograms      # latences en histogrammes natifs : quantiles par fenêtre
+      K6_PROMETHEUS_RW_STALE_MARKERS: "true"   # fin de test : les courbes s'arrêtent net
+      K6_PROMETHEUS_RW_PUSH_INTERVAL: 5s
+      K6_NO_USAGE_REPORT: "true"          # pas de télémétrie vers Grafana Labs
+    # Identifiant d'exécution (label testid) et nom du résumé : TESTID, sinon PROFIL-AAAAMMJJ-HHMMSS.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        id="$${TESTID:-$${PROFIL}-$$(date -u +%Y%m%d-%H%M%S)}";
+        exec k6 run --tag testid="$$id" --summary-export "/results/$$id.json" /scripts/scenario.js
+    volumes:
+      - ./load-tests/k6:/scripts:ro
+      - ./load-tests/k6/results:/results
+      - k6-tmp:/tmp
+    depends_on:
+      - prometheus
+
 volumes:
+  k6-tmp:
   prometheus-data:
   alertmanager-data:
   loki-data:
