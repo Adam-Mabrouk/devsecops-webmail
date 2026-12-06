@@ -1,0 +1,4 @@
+# Agent JMX exporter de GreenMail (phase 10) : seules les métriques de la JVM nous
+# intéressent (tas, ramasse-miettes, threads), exposées par l'agent lui-même (jvm_*).
+# Les MBeans applicatifs ne sont pas exportés : excludeObjectNames "*:*" les ignore tous.
+excludeObjectNames: ["*:*"]

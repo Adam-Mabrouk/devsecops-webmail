@@ -28,7 +28,10 @@ services:
 
   mailserver:
     # GreenMail fournit SMTP + IMAP (MailHog n'a pas d'IMAP, indispensable à Roundcube).
-    image: greenmail/standalone:2.1.16
+    # Image construite (mailserver/Dockerfile) : GreenMail 2.1.16 + agent JMX exporter.
+    build:
+      context: ./mailserver
+    image: webmail-greenmail:local
     restart: unless-stopped
     # Phase 10 (optimisation) : sans réglage, la JVM prenait un tas de 192 Mio (25 % de la limite)
     # et le ramasse-miettes Serial (un seul thread). Pendant le stress, le tas plein (GreenMail
@@ -38,7 +41,10 @@ services:
     # laisser ~380 Mio hors tas (threads, métaespace, tampons réseau).
     mem_limit: 1g
     environment:
+      # -javaagent : métriques de la JVM (tas, ramasse-miettes) sur le port interne 9404,
+      # lues par Prometheus (job greenmail-jvm) ; port non publié.
       JAVA_OPTS: >-
+        -javaagent:/opt/jmx/jmx_prometheus_javaagent.jar=9404:/opt/jmx/config.yml
         -Djava.net.preferIPv4Stack=true
         -Xms640m -Xmx640m
         -XX:+UseG1GC

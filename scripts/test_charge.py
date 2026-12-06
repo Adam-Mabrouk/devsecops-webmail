@@ -61,6 +61,7 @@ PALIERS = {
     "charge": [("20 VU (palier)", 120, 240)],
     "stress": [(f"{v} VU", i * 120 + 60, i * 120 + 120)
                for i, v in enumerate([20, 40, 60, 80, 100, 130, 160, 200])],
+    "stresscourt": [("40 VU", 60, 120), ("80 VU", 180, 240), ("100 VU", 300, 360), ("130 VU", 420, 660)],
     "pic": [("avant le pic (5 VU)", 25, 80), ("pic (150 VU)", 110, 160),
             ("après le pic (5 VU)", 190, 250)],
 }
@@ -272,6 +273,11 @@ def ressources(t: float, d: int) -> dict:
         "ram_limite": f"max by ({SVC}) (container_spec_memory_limit_bytes{{{sel}}})",
         "processus_max": f"max_over_time((sum by ({SVC}) (container_processes{{{sel}}}))[{d}s:15s])",
         "oom": f"sum by ({SVC}) (increase(container_oom_events_total{{{sel}}}[{d}s]))",
+        # JVM de GreenMail (agent JMX exporter, phase 10) : absent des tests plus anciens.
+        "tas_java_max": f'label_replace(max_over_time(sum(jvm_memory_used_bytes{{job="greenmail-jvm", area="heap"}})[{d}s:15s]), '
+                        f'"{SVC}", "mailserver", "", "")',
+        "gc_max": f'label_replace(max_over_time((100 * sum(rate(jvm_gc_collection_seconds_sum{{job="greenmail-jvm"}}[1m])))[{d}s:15s]), '
+                  f'"{SVC}", "mailserver", "", "")',
     }.items():
         for serie in requete(expr, t):
             nom = serie["metric"].get(SVC)
@@ -409,6 +415,9 @@ def markdown(a: dict) -> str:
         r = a["ressources"].get(nom, {})
         l.append(f"| {libelle} | {r.get('cpu_max', 0):.0f} % | {mio(r.get('ram_max'))} | {mio(r.get('ram_limite'))} | "
                  f"{r.get('processus_max', 0):.0f} | {r.get('oom', 0):.0f} |")
+    gm = a["ressources"].get("mailserver", {})
+    if "tas_java_max" in gm:
+        l += ["", f"JVM GreenMail : tas utilisé max {mio(gm['tas_java_max'])}, ramasse-miettes max {gm.get('gc_max', 0):.0f} % du temps"]
     j = a.get("journaux", {})
     l += ["", f"Journaux : {j.get('too_many_clients', '—')} refus « too many clients » (PostgreSQL), "
               f"{j.get('oom_greenmail', '—')} OutOfMemoryError (GreenMail)"]
@@ -416,15 +425,17 @@ def markdown(a: dict) -> str:
                                          or "aucune")]
     if a["paliers"]:
         l += ["", "| Palier | VU | Req/s | p50 | p95 | p99 | Erreurs HTTP | Échecs fonct. | CPU Roundcube | RAM Roundcube "
-                  "| CPU PostgreSQL | CPU GreenMail | RAM GreenMail | Processus Roundcube | « too many clients » | SLO |",
-              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+                  "| CPU PostgreSQL | CPU GreenMail | RAM GreenMail | Tas Java GreenMail | GC GreenMail | Processus Roundcube "
+                  "| « too many clients » | SLO |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
         for p in a["paliers"]:
             r = p["ressources"]
             l.append(f"| {p['palier']} | {p['vus_max'] or 0:.0f} | {p['requetes_s']:.1f} | {ms(p['p50'])} | "
                      f"{ms(p['p95'])} | {ms(p['p99'])} | {pct(p['erreurs_http'])} | {p['echecs_fonctionnels'] or 0:.0f} | "
                      f"{r['roundcube'].get('cpu_max', 0):.0f} % | {mio(r['roundcube'].get('ram_max'))} | "
                      f"{r['db'].get('cpu_max', 0):.0f} % | {r['mailserver'].get('cpu_max', 0):.0f} % | "
-                     f"{mio(r['mailserver'].get('ram_max'))} | {r['roundcube'].get('processus_max', 0):.0f} | "
+                     f"{mio(r['mailserver'].get('ram_max'))} | {mio(r['mailserver'].get('tas_java_max'))} | "
+                     f"{r['mailserver'].get('gc_max', 0):.0f} % | {r['roundcube'].get('processus_max', 0):.0f} | "
                      f"{p.get('journaux', {}).get('too_many_clients', '—')} | {'✅' if p['slo_respecte'] else '❌'} |")
         l += ["", f"Premier palier hors objectifs (p95 ≥ 800 ms ou erreurs ≥ 1 %) : "
                   f"{a['premier_palier_hors_slo'] or 'aucun'}"]
@@ -433,7 +444,7 @@ def markdown(a: dict) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("profils", nargs="*", choices=["smoke", "charge", "stress", "pic"], help="profils à lancer")
+    p.add_argument("profils", nargs="*", choices=["smoke", "charge", "stress", "stresscourt", "pic"], help="profils à lancer")
     p.add_argument("--analyser", metavar="TESTID", nargs="+", help="analyser des exécutions déjà faites")
     p.add_argument("--vider-paliers", action="store_true",
                    help="stress : alléger la boîte de test au début de chaque palier")

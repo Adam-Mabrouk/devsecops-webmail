@@ -21,6 +21,15 @@ route:
   group_interval: 1m       # délai avant de renvoyer un groupe modifié (dont la résolution)
   repeat_interval: 4h      # rappel si l'alerte dure
   routes:
+    # Alerte d'inhibition (phase 10) : jamais notifiée.
+    - matchers: [alertname="ImapEnEchecRecent"]
+      receiver: aucun
+    # Force brute : attente de 45 s avant le premier envoi. L'inhibition n'est vérifiée qu'au
+    # moment de l'envoi ; la sonde IMAP (toutes les 15 s) a ainsi le temps de signaler une panne
+    # qui expliquerait les échecs de connexion (ImapEnEchecRecent) avant que le mail ne parte.
+    - matchers: [alertname="ForceBruteConnexion"]
+      receiver: email-alertes
+      group_wait: 45s
     - matchers: [severity="critical"]
       receiver: email-alertes
       group_wait: 10s      # les alertes critiques partent plus vite
@@ -30,8 +39,14 @@ route:
 inhibit_rules:
   - source_matchers: [alertname="WebmailIndisponible"]
     target_matchers: [alertname=~"TauxErreurs5xxEleve|LatenceP95Elevee"]
+  # Phase 10 : pendant une panne IMAP, toutes les connexions échouent (401), quel que soit le
+  # mot de passe : ce n'est pas une force brute. Limite : une vraie attaque simultanée serait
+  # masquée ; la série roundcube:connexions_echouees_5m:par_ip reste visible dans Grafana.
+  - source_matchers: [alertname="ImapEnEchecRecent"]
+    target_matchers: [alertname="ForceBruteConnexion"]
 
 receivers:
+  - name: aucun            # récepteur vide : alertes techniques (inhibition), jamais envoyées
   - name: email-alertes
     email_configs:
       - to: alertes@webmail.local
