@@ -613,13 +613,13 @@ def _renommer_services() -> list[dict]:
 def panneaux_ressources_charge(t: Tableau, sel_k6: str) -> None:
     """CPU et mémoire des conteneurs du parcours web, avec le nombre de VU k6 en surimpression."""
     sel = f'{SVC}=~"{PARCOURS}"'
-    p = t.courbe("CPU des conteneurs du parcours web (+ VU k6)", 12, 9,
+    p = t.courbe("CPU des conteneurs du parcours web (+ VU k6)", 12, 12,
                  [cible(f"sum by ({SVC}) (rate(container_cpu_usage_seconds_total{{{sel}}}[$__rate_interval])) * 100",
                         f"{{{{{SVC}}}}}"), _vus(sel_k6)],
                  "percent", min_=0, surcharges=[_axe_droit("VU k6")],
                  description="100 % = un cœur. L'alerte CpuConteneurEleve se déclenche au-delà de 80 % pendant 2 min.")
     p["transformations"] = _renommer_services()
-    p = t.courbe("Mémoire en % de la limite (+ VU k6)", 12, 9,
+    p = t.courbe("Mémoire en % de la limite (+ VU k6)", 12, 12,
                  [cible(f"100 * sum by ({SVC}) (container_memory_working_set_bytes{{{sel}}}) "
                         f"/ max by ({SVC}) (container_spec_memory_limit_bytes{{{sel}}} > 0)", f"{{{{{SVC}}}}}"),
                   _vus(sel_k6)],
@@ -676,10 +676,13 @@ def tests_de_charge() -> Tableau:
     t.ligne("Charge injectée et réponse")
     t.courbe("Utilisateurs virtuels et débit", 12, 9,
              [cible(f"sum(rate({req}[$__rate_interval]))", "Requêtes / s"),
-              cible(f"sum(rate(k6_iterations_total{{{K6}}}[$__rate_interval])) * 60", "Parcours / min", "B"),
+              cible(f"sum(rate(k6_webmail_emails_envoyes_total{{{K6}}}[$__rate_interval]))",
+                    "Parcours réussis / s", "B"),
               _vus()],
              "reqps", min_=0, surcharges=[_axe_droit("VU k6"), _couleur("Requêtes / s", "blue"),
-                                          _couleur("Parcours / min", "green")])
+                                          _couleur("Parcours réussis / s", "green")],
+             description="Parcours réussis = e-mail envoyé (parcours complet). Sous forte charge, le débit de "
+                         "requêtes peut monter alors que les parcours réussis s'effondrent : ce sont des échecs rapides.")
     p = t.courbe("Temps de réponse côté client (k6)", 12, 9,
                  [cible(f"histogram_quantile({q}, sum(rate({hist}[$__rate_interval])))", f"p{int(q * 100)}", ref)
                   for q, ref in ((0.5, "A"), (0.95, "B"), (0.99, "C"))],

@@ -51,7 +51,7 @@ PALIERS = {
     "charge": [("20 VU (palier)", 120, 240)],
     "stress": [(f"{v} VU", i * 120 + 60, i * 120 + 120)
                for i, v in enumerate([20, 40, 60, 80, 100, 130, 160, 200])],
-    "pic": [("avant le pic (5 VU)", 30, 90), ("pic (150 VU)", 110, 160),
+    "pic": [("avant le pic (5 VU)", 25, 80), ("pic (150 VU)", 110, 160),
             ("après le pic (5 VU)", 190, 250)],
 }
 
@@ -229,13 +229,18 @@ def alertes(debut: float, fin: float) -> list[dict]:
     (délais « for: 2m » des règles de CPU, mémoire et latence)."""
     t = fin + 180
     d = int(t - debut)
+
+    def cle(lbl: dict) -> tuple:
+        return lbl["alertname"], lbl.get(SVC) or lbl.get("cible") or lbl.get("service") or lbl.get("tool") or ""
+
+    # Alertes déjà en cours avant le test : sans rapport avec lui, ignorées.
+    avant = {cle(s["metric"]) for s in requete('ALERTS{alertstate="firing"}', debut - 15)}
     vues = []
     for serie in requete(f'max_over_time(ALERTS{{alertstate="firing"}}[{d}s])', min(t, time.time())):
-        lbl = serie["metric"]
-        if lbl.get("alertname") in ("ExceptionSecuriteExpireBientot",):
-            continue      # permanente, sans rapport avec le test
-        detail = lbl.get(SVC) or lbl.get("cible") or lbl.get("service") or lbl.get("tool") or ""
-        vues.append({"alerte": lbl["alertname"], "severite": lbl.get("severity", ""), "detail": detail})
+        nom, detail = cle(serie["metric"])
+        if (nom, detail) in avant:
+            continue
+        vues.append({"alerte": nom, "severite": serie["metric"].get("severity", ""), "detail": detail})
     return sorted(vues, key=lambda a: (a["alerte"], a["detail"]))
 
 

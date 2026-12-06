@@ -37,6 +37,8 @@ Captures des tests de charge (phase 10), sur demande, après scripts/test_charge
 --seulement alerte-mail, pendant que l'alerte ServeurMailIndisponible est active :
   43-prometheus-alerte-serveur-mail.png       Page Alerts de Prometheus
   44-dashboard-infrastructure-serveur-mail.png  Haut du tableau Infrastructure (alertes, sondes)
+--seulement mail-latence, après un pic qui a déclenché LatenceP95Elevee :
+  45-mail-alerte-latence-pic.png  E-mail « Latence p95 élevée » dans la boîte alertes@
 
 Prérequis : les piles app et observability sont démarrées, fichier .env présent.
 Utilisation (depuis la racine du dépôt) :
@@ -82,7 +84,7 @@ CAPTURES_DAST = ("zap-rapport", "loki-zap", "dashboards-zap")
 # « correction » après le réimport qui la clôt (voir docs/scenarios-demo.md).
 CAPTURES_DEFECTDOJO = ("defectdojo", "correction")
 # Phase 10 (tests de charge k6) : après scripts/test_charge.py.
-CAPTURES_K6 = ("k6", "alerte-mail")
+CAPTURES_K6 = ("k6", "alerte-mail", "mail-latence")
 RESULTATS_K6 = RACINE / "load-tests" / "k6" / "results"
 DEFECTDOJO = "http://127.0.0.1:8081"
 # Requêtes de ZAP, reconnues à leur User-Agent (option -config de deploy-dast.yml).
@@ -424,18 +426,28 @@ def sortie_terminal_k6(texte: str) -> str:
         lignes = [l for i, l in enumerate(lignes) if i in garder]
     # Messages d'erreur répétés (un par itération interrompue) : les 2 premiers, puis le
     # nombre de lignes masquées (ajout signalé entre crochets, absent de la sortie de k6).
-    regroupees, serie = [], 0
-    for l in lignes + [""]:
-        if 'level=error' in l and "thresholds" not in l:
-            serie += 1
-            if serie <= 2:
-                regroupees.append(l)
+    # Messages de journal de k6 pendant le test (requête expirée, parcours interrompu) : les 3
+    # premiers, puis une seule ligne donnant le nombre des autres (ajout signalé entre
+    # crochets, absent de la sortie de k6). Lignes longues (pile d'appels) raccourcies : « … ».
+    regroupees, masques, position = [], 0, None
+    for l in lignes:
+        if re.match(r'time="[^"]+" level=(error|warning)', l) and "thresholds" not in l \
+                and "deprecated" not in l:
+            if masques == 0 and sum(1 for x in regroupees if x.startswith("time=") and "deprecated" not in x) < 3:
+                regroupees.append(l if len(l) <= 170 else l[:170] + " …")
+                continue
+            if position is None:
+                position = len(regroupees)
+                regroupees.append("")
+            masques += 1
             continue
-        if serie > 2:
-            regroupees.append(f"[… {serie - 2} autres messages d'erreur du même type masqués pour la capture …]")
-        serie = 0
+        if position is not None and not l.strip() and regroupees and not regroupees[-1].strip():
+            continue      # lignes vides laissées entre les messages masqués
         regroupees.append(l)
-    lignes = regroupees[:-1]
+    if position is not None:
+        regroupees[position] = (f"[… {masques} autres messages d'erreur ou d'avertissement de k6 "
+                                f"(parcours interrompus, requêtes expirées) masqués pour la capture …]")
+    lignes = regroupees
     debut = next((i for i, l in enumerate(lignes) if "Grafana" in l and "/‾‾/" in l), 0)
     # Lignes vides laissées par la barre de progression : deux au plus à la suite.
     return re.sub(r"\n{4,}", "\n\n\n", "\n".join(lignes[max(debut - 1, 0):])).strip("\n")
@@ -483,6 +495,22 @@ def captures_k6(page: Page) -> None:
     capture_tableau_k6(page, "dsw-application", "40-dashboard-application-stress.png", stress)
     capture_tableau_k6(page, "dsw-infrastructure", "41-dashboard-infrastructure-stress.png", stress)
     capture_tableau_k6(page, "dsw-k6", "42-dashboard-k6-pic.png", pic)
+
+
+def capture_mail_latence(navigateur, env: dict[str, str]) -> None:
+    """E-mail d'alerte LatenceP95Elevee envoyé pendant le test de pic (boîte alertes@)."""
+    contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
+    page = contexte.new_page()
+    page.goto(WEBMAIL + "/")
+    page.fill("#rcmloginuser", f"alertes@{env['MAIL_DOMAIN']}")
+    page.fill("#rcmloginpwd", env["ALERT_MAILBOX_PASSWORD"])
+    page.click("#rcmloginsubmit")
+    page.wait_for_url(re.compile(r"_task=mail"), timeout=15000)
+    page.locator("#messagelist tbody tr").first.wait_for()
+    page.wait_for_load_state("networkidle")
+    ouvrir_mail(page, "[ALERTE WARNING]", "Latence p95")
+    capturer(page, "45-mail-alerte-latence-pic.png")
+    contexte.close()
 
 
 def capture_alerte_serveur_mail(page: Page) -> None:
@@ -635,6 +663,8 @@ def main() -> None:
                 captures_k6(page)
             if "alerte-mail" in cles:
                 capture_alerte_serveur_mail(page)
+            if "mail-latence" in cles:
+                capture_mail_latence(navigateur, env)
         except PWTimeout as exc:
             page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
             sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")
