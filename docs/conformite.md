@@ -10,7 +10,7 @@ Chaque exigence du cahier des charges, avec le fichier qui la réalise ou la pro
 | 🟡 | couvert en partie (le manque est précisé) |
 | ❌ | non couvert |
 
-Les captures 20, 21, 22 et 30 sont des pages GitHub réservées aux utilisateurs connectés. Elles sont listées dans le rapport et restent **à prendre par le propriétaire du dépôt**.
+Les pages GitHub réservées aux utilisateurs connectés (14, 19, 20, 22, 28, 30) sont de vraies captures, prises connecté (`scripts/captures_github.py --connecte`). Seule la 21 (bloc de fusion d'une PR bloquée) reste à prendre, pendant la phase 11.
 
 Mise à jour : phase 10 bis (7 décembre 2026).
 
@@ -27,9 +27,9 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 | 4 | Collecter et analyser les métriques techniques et applicatives | `observability/prometheus/prometheus.yml` : Traefik, cAdvisor, node_exporter, blackbox, JVM GreenMail, Tempo, k6, sécurité ; règles d'enregistrement | 01, 05, 06 | ✅ |
 | 5 | Mesurer l'expérience utilisateur et les performances | Parcours synthétique, Apdex, SLO 99 % et budget d'erreur (`observability/prometheus/experience.rules.yml`) ; tests de charge k6 (`load-tests/k6/scenario.js`, `scripts/test_charge.py`) | 60, 39–42, 46, 47 | ✅ |
 | 6 | Détecter les anomalies et générer des alertes en cas d'incident | Seuils fixes (`alert.rules.yml`) ; référence dynamique et `predict_linear` (`anomalies.rules.yml`) ; Alertmanager → e-mail + issue GitHub (`observability/incidents-github/`) ; runbooks (`docs/runbooks/`) | 08, 09, 11, 61, 62, 63, 64, 65 | ✅ |
-| 7 | Politiques de blocage et de gestion des risques selon la criticité | `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement ; profil DAST plus strict) ; `security/exceptions.yml` (risques acceptés, datés, avec expiration) ; `scripts/security_gate.py` ; protection de `main` (checks « Security gate » et « Tests ») | 16, 17, 19, 21*, 22*, 67 | ✅ |
+| 7 | Politiques de blocage et de gestion des risques selon la criticité | `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement ; profil DAST plus strict) ; `security/exceptions.yml` (risques acceptés, datés, avec expiration) ; `scripts/security_gate.py` ; protection de `main` (checks « Security gate » et « Tests ») | 16, 17, 19, 21*, 22, 67 | ✅ |
 
-\* À prendre par le propriétaire (page réservée aux utilisateurs connectés).
+\* À prendre pendant la phase 11 (bloc de fusion d'une PR bloquée).
 
 ## 2. Application cible
 
@@ -51,11 +51,11 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 
 | # | Besoin | Preuve | Captures | État |
 |---|---|---|---|---|
-| 1 | Intégration avec le dépôt de code source | GitHub + GitHub Actions ; SARIF dans l'onglet Security (code scanning) ; protection de `main` (checks obligatoires) ; issues d'incident ; paquet ghcr.io lié au dépôt | 13, 18, 20*, 57, 65 | ✅ |
+| 1 | Intégration avec le dépôt de code source | GitHub + GitHub Actions ; SARIF dans l'onglet Security (code scanning) ; protection de `main` (checks obligatoires) ; issues d'incident ; paquet ghcr.io lié au dépôt | 13, 18, 20, 22, 57, 65 | ✅ |
 | 2 | SAST | Semgrep (`p/php`, `p/owasp-top-ten`, `p/secrets` + règles maison `security/semgrep/regles/roundcube-php.yml`, testées) | 13, 14 | ✅ |
 | 3 | SCA | Trivy fs (dépendances, Dockerfile) et Trivy image (paquets de l'image) | 14, 32 | ✅ |
 | 4 | Détection des secrets | Gitleaks (`security/gitleaks.toml`, règle dédiée à la clé DES de Roundcube) ; démonstration PR #3 | 16–19 | ✅ |
-| 5 | DAST | OWASP ZAP baseline + scan authentifié (`security/zap/automation.yaml`, `scripts/zap_session.py`), gate DAST | 23–30 | ✅ (30*) |
+| 5 | DAST | OWASP ZAP baseline + scan authentifié (`security/zap/automation.yaml`, `scripts/zap_session.py`), gate DAST | 23–30 | ✅ |
 | 6 | Gestion des vulnérabilités et des risques | DefectDojo (`docker-compose.security.yml`), synchronisation automatique toutes les 5 min (`scripts/sync_defectdojo.py --boucle`, conteneur `defectdojo-sync`), exceptions datées (`security/exceptions.yml`), alerte d'expiration | 31–36 | ✅ |
 | 7 | Règles de décision automatiques | `security/policy.yml` + `scripts/security_gate.py` (CI) ; agent de déploiement : signature cosign obligatoire, sondes 5/6, retour arrière, liste noire des versions refusées | 16, 19, 59 | ✅ |
 | 8 | Supervision de l'infrastructure | node_exporter, cAdvisor, JVM GreenMail ; tableau Infrastructure ; prévisions `predict_linear` | 05, 41, 44, 62 | ✅ |
@@ -106,7 +106,7 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 |---|---|---|
 | Scénario de bout en bout avec une faille de **code** PHP (étape 1) | Démonstrations faites avec un secret et une dépendance ; Semgrep testé sur un fichier PHP de test seulement | Phase 11 : plugin Roundcube vulnérable, commit → Semgrep → blocage → correction → déploiement → ZAP → k6 → Grafana |
 | Présentation (livrable 8) | Hors dépôt | Support à préparer à partir de `docs/rapport.md` |
-| Captures 20, 21, 22 et 30 | Pages GitHub réservées aux utilisateurs connectés (Security, bloc de fusion, paramètres de branche). La protection de `main` est reconstituée depuis l'API (capture 67) | À prendre par le propriétaire du dépôt |
+| Capture 21 | Bloc de fusion d'une PR bloquée (page réservée aux utilisateurs connectés) | À prendre pendant la phase 11 avec `captures_github.py --connecte` |
 | SLO 99 % sur 30 jours | Le parcours synthétique ne tourne que depuis la phase 10 bis : le SLI « 30 jours » couvre quelques heures, dont les pannes provoquées pour les démonstrations (budget négatif, capture 60) | Valeur significative après plusieurs jours de fonctionnement ; remise à zéro possible en supprimant les séries `k6_synthetique_*` |
 | Référence « même heure » | `offset 1d` et `offset 1w` : la comparaison n'a de sens qu'après 1 jour (puis 1 semaine) d'historique | Rien à faire : la règle se complète d'elle-même |
 | Canal d'alerte | Les e-mails passent par le serveur mail surveillé (GreenMail) ; l'issue GitHub est désormais le second canal, mais elle ne couvre que les alertes critical | Webhook Discord/Slack en option |

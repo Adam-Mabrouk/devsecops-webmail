@@ -212,7 +212,7 @@ Captures 13 à 19 et liste des captures à prendre avec un compte connecté : vo
 
 ### Captures
 
-Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (14, 19), car GitHub ne l'affiche qu'aux utilisateurs connectés.
+Vraies captures des pages publiques (13, 15 à 18) ; Job Summary réels (14, 19), onglet Security (20) et protection de `main` (22) pris connecté (`captures_github.py --connecte`).
 
 ![Exécution sur main](captures/13-github-actions-main.png)
 
@@ -227,6 +227,10 @@ Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (1
 ![Secret signalé dans la PR](captures/18-github-pr-secret-detecte.png)
 
 ![Job Summary bloqué](captures/19-github-job-summary-bloque.png)
+
+![Code scanning](captures/20-github-security-code-scanning.png)
+
+![Protection de main](captures/22-github-protection-main.png)
 
 ## Phase 8 — DAST
 
@@ -261,6 +265,8 @@ Vraies captures des pages publiques (13, 15 à 18) ; Job Summary reconstitué (1
 ![Exécution DAST sur GitHub](captures/27-github-dast-execution.png)
 
 ![Job Summary de la gate DAST](captures/28-github-dast-job-summary.png)
+
+![Alertes ZAP dans code scanning](captures/30-github-security-zap.png)
 
 ## Phase 9 — DefectDojo et métriques de sécurité
 

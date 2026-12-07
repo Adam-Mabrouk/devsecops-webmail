@@ -406,7 +406,7 @@ Après une modification de `traefik/dynamic.yml`, lancer `docker compose -f dock
 
 ### Captures GitHub (`scripts/captures_github.py`, réécrit)
 
-Vraies captures Playwright des pages publiques (exécutions, artefacts, PR, checks), plus reconstitution marquée du Job Summary, réservé aux utilisateurs connectés.
+Vraies captures Playwright des pages publiques (exécutions, artefacts, PR, checks). Les pages réservées aux utilisateurs connectés sont prises avec `--connecte` (voir la phase 10 bis) ; les reconstitutions du Job Summary ont été retirées.
 
 ```powershell
 .venv\Scripts\python scripts/captures_github.py --run-main <id> --run-bloque <id> --pr <numéro>
@@ -683,3 +683,7 @@ Protection de `main` : checks obligatoires « Security gate (politique de blocag
 
 - `scripts/captures.py --seulement livraison,experience,anomalies,mail-runbook --depuis <ms> --jusqua <ms>` : captures 58 à 63.
 - `scripts/captures_github.py --phase10bis <exécution de publication.yml> --issue <n> [--run-tests <exécution>]` : captures 56, 57, 64, 65, 66.
+- `scripts/captures_github.py --connecte --run-main <id> --run-bloque <id> --dast <id> --effacer-session` : pages réservées aux utilisateurs connectés.
+  - Captures : 14, 19 et 28 (vrais Job Summary), 22 (règle de protection de `main`, page d'édition), 30 (code scanning filtré sur ZAP).
+  - Chromium s'ouvre en mode visible sur la page de connexion, et l'utilisateur se connecte lui-même. Le script ne demande ni ne lit aucun mot de passe, et ne clique sur rien.
+  - La session est enregistrée hors du dépôt (`%USERPROFILE%\.github-session-captures.json`, refusée si elle est dans le dépôt), puis supprimée avec `--effacer-session`.

@@ -388,22 +388,21 @@ Vraies captures Playwright des pages publiques, telles qu'un visiteur **non conn
 ![Secret signalé dans la PR](captures/18-github-pr-secret-detecte.png)
 *Capture 18 — PR #3 : le résultat SARIF de Gitleaks est publié par code scanning, directement sur la ligne du secret factice.*
 
-GitHub n'affiche le Job Summary qu'aux utilisateurs connectés. Ces deux vues sont donc **reconstituées** à partir du résumé réel produit par la gate (artefact `security-gate`), rendu par l'API Markdown de GitHub, et marquées comme telles :
+Les pages suivantes ne sont visibles que connecté. Elles ont été prises après coup (7 décembre) par `scripts/captures_github.py --connecte` : Chromium s'ouvre en mode visible, le propriétaire s'y connecte lui-même (double authentification comprise), puis le script navigue et capture sans rien cliquer ni modifier. La session est enregistrée hors du dépôt, puis supprimée.
 
 ![Job Summary sur main](captures/14-github-job-summary.png)
-*Capture 14 — Job Summary sur `main` : autorisée, 93 risques acceptés avec leur responsable et leur échéance, avertissement Medium (reconstitution).*
+*Capture 14 — Job Summary réel de l'exécution sur `main` (47347022011) : pipeline autorisée avec avertissements ; Trivy image 194 Medium, 340 Low, 143 Unknown ; 93 risques acceptés avec leur responsable et leur échéance.*
 
 ![Job Summary bloqué](captures/19-github-job-summary-bloque.png)
-*Capture 19 — Job Summary de la PR #3 : bloquée par le secret Gitleaks (Critical), les exceptions restant actives (reconstitution).*
+*Capture 19 — Job Summary réel de la PR #3 (47347070161) : pipeline bloquée par 1 Critical Gitleaks (`roundcube-des-key` dans `demo/secret-factice.env`, valeur non affichée), les exceptions restant actives.*
 
-Captures à prendre avec un compte connecté (pages réservées au propriétaire ou aux utilisateurs connectés) :
+![Code scanning](captures/20-github-security-code-scanning.png)
+*Capture 20 — Onglet Security → Code scanning, alertes ouvertes de `main` (816) : en tête, la Critical libxml2 couverte par l'exception `libxml2-critique`, puis les High de l'image (capture prise par le propriétaire).*
 
-| Fichier prévu | Page |
-|---|---|
-| `20-github-security-code-scanning.png` | Onglet *Security* → *Code scanning* (alertes de `main`) |
-| `21-github-pr-fusion-bloquee.png` | Bloc de fusion d'une PR bloquée (« Merging is blocked ») |
-| `22-github-protection-main.png` | *Settings* → *Branches* → règle de `main` |
-| `14-…` et `19-…` (remplacement) | Job Summary réel des exécutions 13 et 16 |
+![Protection de main](captures/22-github-protection-main.png)
+*Capture 22 — Settings → Branches → règle de `main` (page d'édition, état du 7 décembre) : PR obligatoire, checks « Security gate (politique de blocage) » et « Tests » exigés, branche à jour, conversations résolues, aucun contournement (administrateurs compris), ni poussée forcée ni suppression.*
+
+La capture 21 (bloc de fusion d'une PR bloquée) sera prise de la même façon pendant la phase 11.
 
 **Difficultés** :
 
@@ -411,7 +410,7 @@ Captures à prendre avec un compte connecté (pages réservées au propriétaire
 |---|---|
 | Après le passage d'Apache sur 8080, Traefik répondait 503 | `watch: true` ne détecte pas la modification d'un fichier monté depuis Windows : `docker compose restart traefik` après un changement de `dynamic.yml` |
 | Le volume `roundcube-temp` devait rester accessible en écriture sans root | Dossier créé dans l'image et attribué à `www-data` (un volume neuf hérite du propriétaire) |
-| Job Summary, onglet Security et bloc de fusion invisibles sans connexion | Vraies captures pour les pages publiques ; reconstitution marquée pour le Job Summary ; liste des captures à prendre soi-même |
+| Job Summary, onglet Security et bloc de fusion invisibles sans connexion | Vraies captures pour les pages publiques ; pour les autres, `captures_github.py --connecte` (navigateur visible, connexion faite par le propriétaire, session hors du dépôt puis supprimée) |
 | PR de documentation #4 bloquée : la valeur du secret factice était recopiée dans le rapport | Valeur retirée ; nouvelle branche sans le commit fautif (corriger dans un commit suivant ne suffit pas, l'historique est analysé), PR #4 fermée et branche supprimée |
 | Avertissement Medium permanent (194 CVE Medium sans correctif) | Conservé volontairement : la matrice dit « avertir ». Le faire taire demanderait une exception par CVE, ce qui diluerait le registre |
 
@@ -532,22 +531,18 @@ Les compteurs `security_findings{tool="zap"}` sont déjà écrits par la gate (`
 ![Rapport ZAP après corrections](captures/29-zap-rapport-apres-corrections.png)
 *Capture 29 — Rapport HTML ZAP, après corrections : la CSP absente, le cookie sans SameSite et la bannière ont disparu ; restent les trois faiblesses de la CSP imposées par Roundcube (acceptées) et des alertes informatives.*
 
-Pipeline sur GitHub (PR #6) : vraie capture de la page publique de l'exécution, et Job Summary reconstitué à partir du résumé réel produit par la gate (artefact `security-gate-dast`), car GitHub ne l'affiche qu'aux utilisateurs connectés :
+Pipeline sur GitHub (PR #6) : page publique de l'exécution, et Job Summary réel (pris connecté, voir la phase 7) :
 
 ![Exécution DAST sur GitHub](captures/27-github-dast-execution.png)
 *Capture 27 — Exécution « Déploiement et DAST » de la PR #6 : déploiement + ZAP (≈ 4 min), puis gate DAST, toutes deux vertes ; artefacts `rapport-zap` (HTML, JSON, SARIF), `journaux-dast`, `security-gate-dast`.*
 
 ![Job Summary de la gate DAST](captures/28-github-dast-job-summary.png)
-*Capture 28 — Job Summary de la gate DAST : 0 High, 3 Medium couverts par l'exception `csp-roundcube` (responsable, échéance 2027-06-02), décision « autorisée » (reconstitution).*
+*Capture 28 — Job Summary réel de la gate DAST (47404269251) : 0 High, 3 Medium couverts par l'exception `csp-roundcube` (responsable, échéance 2027-06-02), décision « autorisée ».*
 
 Envoi SARIF : analyse « ZAP » acceptée par Code Scanning, **43 résultats** (catégorie `zap`), avec des emplacements lisibles (`dast/localhost_8080/_task=login`…). Pour une PR, le DAST déploie le **commit de fusion**, comme `security.yml`. Au début, il déployait la tête de la branche : les résultats étaient rattachés à `refs/pull/6/head`, et le check « ZAP » de Code Scanning, qui attend le commit de fusion, restait « en attente ». Après la fusion, l'exécution déclenchée sur `main` rattache les résultats à la branche par défaut.
 
-Captures à prendre avec un compte connecté :
-
-| Fichier prévu | Page |
-|---|---|
-| `30-github-security-zap.png` | Onglet *Security* → *Code scanning*, filtre `tool:ZAP` (alertes DAST, après l'exécution sur `main`) |
-| `28-…` (remplacement) | Job Summary réel du job « Security gate DAST (ZAP) » |
+![Alertes ZAP dans code scanning](captures/30-github-security-zap.png)
+*Capture 30 — Onglet Security → Code scanning, filtre `tool:"ZAP Medium Issue"` (nom de l'outil écrit par le SARIF de ZAP) sur `main` : 44 alertes DAST ouvertes, dont les faiblesses de la CSP (`unsafe-eval`, acceptées par l'exception `csp-roundcube`), avec des emplacements lisibles (`dast/localhost_8080/_task=login`…).*
 
 #### Difficultés
 
@@ -1233,7 +1228,7 @@ Les tests ont aussitôt trouvé un défaut dans l'agent : les chemins par défau
 - le scénario de bout en bout avec une faille dans le **code** PHP détectée par SAST (phase 11) ;
 - la présentation (livrable 8) ;
 - la relecture finale de la documentation (phase 12) ;
-- les captures réservées aux utilisateurs connectés ;
+- la capture 21 (bloc de fusion d'une PR bloquée, prévue en phase 11) ;
 - un SLO encore jeune.
 
 #### Captures
