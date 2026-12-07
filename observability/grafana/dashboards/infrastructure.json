@@ -1320,7 +1320,7 @@
       "type": "timeseries",
       "id": 19,
       "title": "Mémoire : projection à 2 h rapportée à la limite",
-      "description": "Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu).",
+      "description": "Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu). Axe borné à 200 % : au démarrage d'un conteneur, la montée normale de sa mémoire donne des projections de plusieurs milliers de % (les alertes l'ignorent : elles exigent en plus un usage réel au-delà de 60 % de la limite).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1377,6 +1377,7 @@
             "mode": "palette-classic"
           },
           "min": 0,
+          "max": 200,
           "thresholds": {
             "mode": "absolute",
             "steps": [

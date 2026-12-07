@@ -319,9 +319,12 @@ def infrastructure() -> Tableau:
               cible('100 * predict_linear(jvm_memory_used_bytes{job="greenmail-jvm", area="heap"}[30m], 3600) '
                     '/ on (instance) jvm_memory_max_bytes{job="greenmail-jvm", area="heap"}',
                     "Tas Java GreenMail (projection à 1 h)", "B")],
-             "percent", min_=0, legende_droite=True,
+             "percent", min_=0, max_=200, legende_droite=True,
              description="Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes "
-                         "MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu).")
+                         "MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu). Axe borné "
+                         "à 200 % : au démarrage d'un conteneur, la montée normale de sa mémoire donne des "
+                         "projections de plusieurs milliers de % (les alertes l'ignorent : elles exigent "
+                         "en plus un usage réel au-delà de 60 % de la limite).")
     _ligne_seuil(t.panneaux[-1], 100)
 
     t.ligne("Conteneurs (cAdvisor)")

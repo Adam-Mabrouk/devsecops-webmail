@@ -112,3 +112,24 @@ tests:
                 Vérifier le conteneur parcours-synthetique (docker compose -f docker-compose.observability.yml ps)
                 et ses journaux (mot de passe du compte synthetique@, remote write vers Prometheus).
               dashboard: http://127.0.0.1:3000/d/dsw-experience
+
+  # Catégorie absente (aucun parcours « toléré » : la série n'existe pas) : l'Apdex doit rester
+  # calculé (défaut corrigé : la somme d'un vecteur vide rendait tout le résultat vide).
+  # 60 satisfaits et 0 frustré sur 1 h, sans série « tolere » -> 1 ; par étape aussi.
+  - interval: 1m
+    input_series:
+      - series: 'k6_synthetique_apdex_total{etape="connexion", categorie="satisfait"}'
+        values: "0+1x60"
+      - series: 'k6_synthetique_apdex_total{etape="connexion", categorie="frustre"}'
+        values: "0x60"
+    promql_expr_test:
+      - expr: synthetique:apdex:ratio_rate1h
+        eval_time: 60m
+        exp_samples:
+          - labels: 'synthetique:apdex:ratio_rate1h'
+            value: 1
+      - expr: synthetique:apdex_par_etape:ratio_rate1h
+        eval_time: 60m
+        exp_samples:
+          - labels: 'synthetique:apdex_par_etape:ratio_rate1h{etape="connexion"}'
+            value: 1

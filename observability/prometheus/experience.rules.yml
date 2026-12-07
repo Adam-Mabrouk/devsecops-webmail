@@ -48,21 +48,24 @@ groups:
       - record: synthetique:budget_erreur:restant
         expr: 1 - (1 - synthetique:parcours_succes:ratio_rate30d) / (1 - 0.99)
 
-      # Apdex global (toutes étapes) et par étape.
+      # Apdex global (toutes étapes) et par étape. « or vector(0) » / « or 0 * … » : une catégorie
+      # sans série (aucun parcours toléré, par exemple) compte pour 0 au lieu de vider le résultat.
       - record: synthetique:apdex:ratio_rate1h
         expr: >-
-          (sum(increase(k6_synthetique_apdex_total{categorie="satisfait"}[1h]))
-            + sum(increase(k6_synthetique_apdex_total{categorie="tolere"}[1h])) / 2)
+          ((sum(increase(k6_synthetique_apdex_total{categorie="satisfait"}[1h])) or vector(0))
+            + (sum(increase(k6_synthetique_apdex_total{categorie="tolere"}[1h])) or vector(0)) / 2)
           / sum(increase(k6_synthetique_apdex_total[1h]))
       - record: synthetique:apdex:ratio_rate30m
         expr: >-
-          (sum(increase(k6_synthetique_apdex_total{categorie="satisfait"}[30m]))
-            + sum(increase(k6_synthetique_apdex_total{categorie="tolere"}[30m])) / 2)
+          ((sum(increase(k6_synthetique_apdex_total{categorie="satisfait"}[30m])) or vector(0))
+            + (sum(increase(k6_synthetique_apdex_total{categorie="tolere"}[30m])) or vector(0)) / 2)
           / sum(increase(k6_synthetique_apdex_total[30m]))
       - record: synthetique:apdex_par_etape:ratio_rate1h
         expr: >-
-          (sum by (etape) (increase(k6_synthetique_apdex_total{categorie="satisfait"}[1h]))
-            + sum by (etape) (increase(k6_synthetique_apdex_total{categorie="tolere"}[1h])) / 2)
+          ((sum by (etape) (increase(k6_synthetique_apdex_total{categorie="satisfait"}[1h]))
+              or 0 * sum by (etape) (increase(k6_synthetique_apdex_total[1h])))
+            + (sum by (etape) (increase(k6_synthetique_apdex_total{categorie="tolere"}[1h]))
+              or 0 * sum by (etape) (increase(k6_synthetique_apdex_total[1h]))) / 2)
           / sum by (etape) (increase(k6_synthetique_apdex_total[1h]))
 
       # Alertes dans le MÊME groupe, après les enregistrements : un groupe est évalué dans l'ordre,

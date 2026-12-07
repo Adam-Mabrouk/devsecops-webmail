@@ -141,22 +141,21 @@ export function setup() {
   }
 }
 
-// Toutes les séries créées à 0 dès le premier parcours de chaque VU : une série qui naîtrait
-// directement à 1 (premier échec) échapperait à increase() et donc au SLO.
-let seriesInitialisees = false;
-function initialiserSeries() {
+// Toutes les séries reçoivent un échantillon (+0) à CHAQUE parcours. La sortie remote write de
+// k6 n'envoie que les séries qui ont reçu un échantillon depuis le dernier envoi : une série
+// sans échantillon devient « stale » au bout de 5 min. Sans cet entretien, le premier échec
+// après une longue période sans échec (une série qui renaît à N+1) échapperait à increase(),
+// donc au SLO, et une catégorie Apdex absente rendrait le calcul de l'Apdex vide.
+function entretenirSeries() {
   for (const nom of ETAPES) {
     for (const resultat of ['succes', 'echec']) etapes.add(0, { etape: nom, resultat });
     for (const categorie of ['satisfait', 'tolere', 'frustre']) apdex.add(0, { etape: nom, categorie });
   }
   for (const resultat of ['succes', 'echec']) parcours.add(0, { resultat });
-  seriesInitialisees = true;
 }
 
 export default function () {
-  if (!seriesInitialisees) {
-    initialiserSeries();
-  }
+  entretenirSeries();
   http.cookieJar().clear(CIBLE);
   const executees = new Set();
   const lancer = (nom, fonction) => { executees.add(nom); return etape(nom, fonction); };
