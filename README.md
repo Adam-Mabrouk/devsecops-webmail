@@ -13,7 +13,7 @@ L'application cible est le webmail **Roundcube**, accompagné d'une base Postgre
 - **Git** et **GitHub CLI** (`gh auth login`) pour les pipelines, la synchronisation DefectDojo et la démonstration
 - **Python 3.13+** pour les scripts (démonstration, tests de charge, captures, rapport)
 - PowerShell
-- Facultatif : **pandoc** 3.x (`winget install JohnMacFarlane.Pandoc`) pour régénérer `docs/rapport.docx` et `docs/rapport.pdf`
+- Facultatif : **pandoc** 3.x (`winget install JohnMacFarlane.Pandoc`) pour régénérer `docs/rapport.docx` et `docs/rapport.pdf` (`python scripts/generer_rapport.py`), et la synthèse (`--synthese`)
 
 Vérification :
 
@@ -151,7 +151,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --network host --shm-size=2g -e ZAP_COOKIE \
 
 | Document | Contenu |
 |---|---|
-| [docs/rapport.md](docs/rapport.md) ([Word](docs/rapport.docx), [PDF](docs/rapport.pdf)) | Rapport de projet consolidé |
+| [docs/rapport-synthese.md](docs/rapport-synthese.md) ([Word](docs/rapport-synthese.docx), [PDF](docs/rapport-synthese.pdf)) | **Rapport de synthèse technique** (19 pages A4) : actions, résultats chiffrés, problèmes et solutions |
+| [docs/rapport.md](docs/rapport.md) ([Word](docs/rapport.docx), [PDF](docs/rapport.pdf)) | Rapport de projet consolidé (annexe complète de la synthèse) |
 | [docs/guide-soutenance.md](docs/guide-soutenance.md) | Composants expliqués simplement, glossaire, questions du jury |
 | [docs/scenarios-demo.md](docs/scenarios-demo.md) | Démonstration de soutenance (15 min), plan B, remise à zéro |
 | [docs/console.md](docs/console.md) | Console DevSecOps de soutenance (`python scripts/console.py`) : 7 étapes, préparation, sécurité |
