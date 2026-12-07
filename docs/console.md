@@ -15,6 +15,12 @@ Options : `--port 8770`, `--sans-navigateur`. Les quatre piles Docker doivent ê
 
 Onglet **Préparation** → « Préparer la soutenance ». Le bouton lance `scripts/demo_soutenance.py --preparer` (≈ 5 min : PR vulnérable rouge et bloquée), récupère le rapport ZAP du dernier DAST de `main` et met la base Trivy en cache. La checklist doit afficher **PRÊT** : services UP, PR vulnérable ouverte et bloquée, PR corrigée fusionnée, scan ZAP de moins de 24 h, au moins 4 Gio de RAM libres sur l'hôte. Ensuite, ne plus rien pousser sur GitHub.
 
+Le bandeau sous l'en-tête indique en permanence l'état de la démo : **Prêt pour la démo**, **Préparation en cours**, **Remise à zéro en cours**, ou **Pas prêt** suivi des points à faire.
+
+## Après une répétition
+
+Onglet **Préparation** → « Remettre à zéro après répétition », puis confirmer. Le bouton lance `scripts/remise_a_zero_demo.py` (PR et branches de démonstration, `main` si le plugin y a été fusionné, DefectDojo, boîte `alertes@`, état), puis archive les résultats de la console. La préparation et la remise à zéro ne tournent jamais en même temps. « Déclencher la pipeline complète » est refusé tant que `demo-vulnerabilite` existe : Gitleaks y verrait la clé, et `main` deviendrait rouge.
+
 ## Pendant la soutenance (5 min)
 
 | Touche | Étape | À cliquer | À dire |
@@ -50,6 +56,6 @@ Voir le rapport, § 4.14.3. En résumé :
 | `scripts/console.py` | Serveur Flask : sondes, actions (liste blanche), flux SSE, rapports |
 | `console/templates/index.html`, `console/static/console.css`, `console/static/console.js` | Interface (sans framework) |
 | `console/requirements.txt` | Flask, Werkzeug, PyYAML (épinglés, analysés par Trivy fs) |
-| `scripts/captures_console.py` | Captures 80 à 89 (Playwright, 1920 × 1080) |
+| `scripts/captures_console.py` | Captures 80 à 91 (Playwright, 1920 × 1080) |
 | `tests/test_console.py` | Tests des protections |
 | `reports/console/` (ignoré par Git) | Résultats, rapports HTML, rapports ZAP |
