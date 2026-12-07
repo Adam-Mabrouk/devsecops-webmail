@@ -1755,7 +1755,7 @@ La console pilote des outils puissants (Docker, `gh`, DefectDojo) : elle est pro
 | Téléchargements bornés | Noms de rapport validés par une expression régulière, dossier fixe | `..%2F..%2F.env` → 404 |
 | Analysée comme le reste | Semgrep (`p/php`, `p/owasp-top-ten`, `p/secrets`, règles maison) : **0 résultat** ; Gitleaks : **aucun secret** ; dépendances épinglées dans `console/requirements.txt` (Flask 3.1.3, Werkzeug 3.1.9), analysées par Trivy fs : **0 vulnérabilité** | même pipeline que le webmail |
 
-Tests : `tests/test_console.py`, 12 tests (Host, CSRF, origine, liste blanche, verrou, noms de rapports, masquage, échappement HTML, décision de la gate, commandes sans shell). Flask ne fait pas partie de `tests/requirements.txt`, que cette phase ne modifie pas : ces tests passent en local et sont ignorés (`importorskip`) dans le job « Tests » de la CI.
+Tests : `tests/test_console.py`, 12 tests (Host, CSRF, origine, liste blanche, verrou, noms de rapports, masquage, échappement HTML, décision de la gate, commandes sans shell). D'abord ignorés en CI (Flask absent de `tests/requirements.txt`), ils y tournent depuis la PR qui a épinglé `flask==3.1.3` dans ce fichier : un Flask manquant fait désormais échouer le job « Tests » au lieu d'ignorer les tests.
 
 #### 4.14.4 Captures
 
