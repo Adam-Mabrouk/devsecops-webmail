@@ -853,10 +853,10 @@ Un petit conteneur Python (bibliothèque standard + PyYAML, épinglé par emprei
 |---|---|
 | API DefectDojo (toutes les 60 s) | `security_findings{severity, tool}` (actives), `security_findings_risk_accepted{tool}`, `security_defectdojo_last_import_timestamp_seconds{tool}` |
 | `security/exceptions.yml`, monté en lecture seule | `security_exceptions_active`, `security_exception_expiry_timestamp_seconds{reference, outils}`, `security_exceptions_next_expiry_timestamp_seconds` |
-| API GitHub publique, **sans jeton** (toutes les 5 min) | `security_pipeline_status{workflow}`, `security_pipeline_last_run_timestamp_seconds{workflow}`, `security_pipeline_duration_seconds{workflow}`, `security_pipeline_info{…}` |
+| API GitHub, jeton `GITHUB_TOKEN` limité au dépôt depuis la phase 13 (toutes les 5 min) | `security_pipeline_status{workflow}`, `security_pipeline_last_run_timestamp_seconds{workflow}`, `security_pipeline_duration_seconds{workflow}`, `security_pipeline_info{…}` |
 | L'exporter lui-même | `security_exporter_source_up{source}` |
 
-Sans jeton, l'API GitHub accepte 60 requêtes par heure : l'exporter envoie des requêtes conditionnelles (`ETag`), et les réponses « 304 inchangé » ne sont pas décomptées. Une source en panne garde ses dernières valeurs et passe `security_exporter_source_up` à 0.
+Sans jeton, l'API GitHub accepte 60 requêtes par heure et par IP (quota épuisé le 2026-12-07, d'où le jeton ajouté à l'étape 0 de la phase 13 : 5 000 requêtes par heure) : l'exporter envoie des requêtes conditionnelles (`ETag`), et les réponses « 304 inchangé » ne sont pas décomptées. Une source en panne garde ses dernières valeurs et passe `security_exporter_source_up` à 0.
 
 **Compte de l'exporter** : `python scripts/sync_defectdojo.py --init-lecteur` crée `exporter-metriques`, un compte ni superuser ni staff, qui n'a accès qu'au type de produit du projet. Son jeton est écrit dans `.env`. Limite constatée : la version libre de DefectDojo 3.5 ne propose plus de rôle « lecture seule » par produit (les rôles sont passés dans l'offre payante). Ce compte peut donc **modifier** les vulnérabilités du produit, mais ni en supprimer, ni importer, ni administrer (testé : `PATCH` 200, `DELETE` 403, `reimport-scan` 403, `users` 403). L'exporter n'émet que des `GET` ; une lecture directe et vraiment en lecture seule (rôle PostgreSQL dédié) lierait l'exporter au schéma interne de DefectDojo.
 
@@ -923,7 +923,7 @@ Entre le push et l'e-mail, il s'écoule un peu plus de 4 minutes, dont 2 minutes
 | `MemoireConteneurElevee` en attente sur uWSGI (880 Mio pour 1 Gio) | Limite portée à 1,5 Gio : l'alerte avait raison, la limite était trop basse |
 | Semgrep : analyse XML non sûre dans le script d'import | Lecture du rapport JSON (voir la démonstration) |
 
-**Limites** : l'import n'est pas automatique (il l'est devenu en phase 10 bis, § 4.11.2). Il est lancé à la main ou par une tâche planifiée locale : un runner GitHub ne peut pas joindre un DefectDojo publié sur `127.0.0.1`, et ouvrir DefectDojo sur Internet pour cela serait un risque disproportionné. Autres limites : le compte de l'exporter peut modifier des vulnérabilités (voir plus haut), et l'API GitHub sans jeton plafonne à 60 requêtes par heure.
+**Limites** : l'import n'est pas automatique (il l'est devenu en phase 10 bis, § 4.11.2). Il est lancé à la main ou par une tâche planifiée locale : un runner GitHub ne peut pas joindre un DefectDojo publié sur `127.0.0.1`, et ouvrir DefectDojo sur Internet pour cela serait un risque disproportionné. Autres limites : le compte de l'exporter peut modifier des vulnérabilités (voir plus haut), et l'API GitHub sans jeton plafonnait à 60 requêtes par heure (levé en phase 13 par un jeton limité au dépôt).
 
 ### 4.10 Phase 10 — Tests de charge (k6)
 

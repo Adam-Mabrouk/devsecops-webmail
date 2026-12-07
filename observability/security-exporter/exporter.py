@@ -13,8 +13,9 @@ Relie la partie sécurité (GitHub Actions, DefectDojo) à la partie observabili
     security_exceptions_active                  exceptions non expirées
     security_exception_expiry_timestamp_seconds{reference, outils}
     security_exceptions_next_expiry_timestamp_seconds
-  API GitHub publique, sans jeton (dépôt public ; 60 requêtes/h par IP : requêtes
-  conditionnelles ETag, les réponses 304 ne sont pas décomptées)
+  API GitHub (dépôt public) : avec GITHUB_TOKEN (jeton à granularité fine, limité à ce dépôt,
+  .env uniquement) le quota passe à 5 000 requêtes/h ; sans jeton, 60 requêtes/h par IP.
+  Requêtes conditionnelles ETag : les réponses 304 ne sont pas décomptées.
     security_pipeline_status{workflow}          1 = succès, 0 = échec (dernière exécution terminée sur main)
     security_pipeline_last_run_timestamp_seconds{workflow}
     security_pipeline_duration_seconds{workflow}
@@ -48,6 +49,9 @@ DD_TOKEN = os.environ.get("DD_TOKEN", "")
 DD_PRODUIT = os.environ.get("DD_PRODUIT", "Webmail Roundcube")
 GITHUB_DEPOT = os.environ.get("GITHUB_DEPOT", "Adam-Mabrouk/devsecops-webmail")
 GITHUB_BRANCHE = os.environ.get("GITHUB_BRANCHE", "main")
+# Facultatif : sans jeton, l'API publique limite à 60 requêtes/h par IP (partagées avec gh,
+# les scripts et le navigateur de l'hôte) et SourceSecuriteInjoignable peut se déclencher.
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
 WORKFLOWS = [w.strip() for w in os.environ.get("WORKFLOWS", "security.yml,deploy-dast.yml").split(",") if w.strip()]
 EXCEPTIONS = os.environ.get("EXCEPTIONS", "/config/exceptions.yml")
 INTERVALLE_DD = int(os.environ.get("INTERVALLE_DD", "60"))
@@ -183,7 +187,7 @@ def collecter_exceptions() -> list[str]:
     return lignes
 
 
-# ------------------------------------------------------------------ GitHub (public, sans jeton)
+# ------------------------------------------------------------------ GitHub (jeton facultatif)
 cache_gh: dict[str, tuple[str, dict]] = {}   # workflow -> (ETag, dernière réponse)
 
 
@@ -193,7 +197,10 @@ def collecter_github() -> list[str]:
         url = (f"https://api.github.com/repos/{GITHUB_DEPOT}/actions/workflows/{wf}/runs?"
                + urllib.parse.urlencode({"branch": GITHUB_BRANCHE, "status": "completed", "per_page": 1}))
         etag, precedent = cache_gh.get(wf, ("", {}))
-        code, corps, entetes = get_json(url, {"If-None-Match": etag} if etag else {})
+        entetes_req = {"If-None-Match": etag} if etag else {}
+        if GITHUB_TOKEN:
+            entetes_req["Authorization"] = f"Bearer {GITHUB_TOKEN}"
+        code, corps, entetes = get_json(url, entetes_req)
         if code == 304:
             corps = precedent
         else:
@@ -247,6 +254,7 @@ class Gestionnaire(BaseHTTPRequestHandler):
 def main() -> None:
     if not DD_TOKEN:
         log.warning("DD_TOKEN vide : la source DefectDojo restera en échec")
+    log.info("API GitHub %s", "authentifiée (jeton fourni)" if GITHUB_TOKEN else "anonyme (60 requêtes/h par IP)")
     for source, fonction, intervalle in (("defectdojo", collecter_defectdojo, INTERVALLE_DD),
                                          ("exceptions", collecter_exceptions, INTERVALLE_DD),
                                          ("github", collecter_github, INTERVALLE_GH)):
