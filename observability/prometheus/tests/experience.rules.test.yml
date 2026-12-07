@@ -1,0 +1,114 @@
+# Tests unitaires des règles d'expérience utilisateur (Apdex, SLO, budget d'erreur ; phase 10 bis).
+#   docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/etc/prometheus" \
+#     prom/prometheus:v3.16.0 test rules /etc/prometheus/tests/experience.rules.test.yml
+rule_files:
+  - ../experience.rules.yml
+evaluation_interval: 1m
+
+tests:
+  # Budget d'erreur : 1 parcours échoué sur 200 (0,5 %) -> SLI 99,5 %, la moitié du budget reste.
+  - interval: 1m
+    input_series:
+      - series: 'k6_synthetique_parcours_total{resultat="succes"}'
+        values: "0+1x199"
+      - series: 'k6_synthetique_parcours_total{resultat="echec"}'
+        values: "0x99 1x100"
+    promql_expr_test:
+      - expr: synthetique:parcours_succes:ratio_rate30d
+        eval_time: 199m
+        exp_samples:
+          - labels: 'synthetique:parcours_succes:ratio_rate30d'
+            value: 0.995
+      - expr: synthetique:budget_erreur:restant
+        eval_time: 199m
+        exp_samples:
+          - labels: 'synthetique:budget_erreur:restant'
+            value: 0.5
+
+  # Panne franche à partir de 10 min : chaque parcours échoue. Taux de consommation sur 1 h et
+  # 5 min au-dessus de 14,4 dès 12 min -> critique après le « for: 2m » ; rien avant.
+  - interval: 1m
+    input_series:
+      - series: 'k6_synthetique_parcours_total{resultat="succes"}'
+        values: "0+1x10 10x50"
+      - series: 'k6_synthetique_parcours_total{resultat="echec"}'
+        values: "0x10 1+1x49"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BudgetErreurConsommationRapide
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BudgetErreurConsommationRapide
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: webmail}
+            exp_annotations:
+              titre: Budget d'erreur consommé très vite (SLO 99 %)
+              resume: "Le parcours utilisateur échoue 50.0 fois plus vite que ne le permet le SLO de 99 % (seuil : 14,4 sur 1 h et 5 min)."
+              description: >-
+                Les utilisateurs ne peuvent plus se connecter, lire ou envoyer leurs e-mails. Ouvrir le tableau
+                Expérience utilisateur pour voir l'étape qui échoue, puis les alertes techniques associées.
+              dashboard: http://127.0.0.1:3000/d/dsw-experience
+
+  # Échec isolé (1 parcours sur 60) : 5 min à 20 % d'échec, mais 1,7 % sur 1 h -> pas d'alerte.
+  - interval: 1m
+    input_series:
+      - series: 'k6_synthetique_parcours_total{resultat="succes"}'
+        values: "0+1x30 30+1x29"
+      - series: 'k6_synthetique_parcours_total{resultat="echec"}'
+        values: "0x30 1x30"
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: BudgetErreurConsommationRapide
+        exp_alerts: []
+
+  # Apdex : étapes satisfaisantes pendant 10 min, puis toutes frustrées -> Apdex 30 min sous 0,70.
+  - interval: 1m
+    input_series:
+      - series: 'k6_synthetique_apdex_total{etape="connexion", categorie="satisfait"}'
+        values: "0+1x10 10x40"
+      - series: 'k6_synthetique_apdex_total{etape="connexion", categorie="tolere"}'
+        values: "0x50"
+      - series: 'k6_synthetique_apdex_total{etape="connexion", categorie="frustre"}'
+        values: "0x10 1+1x39"
+    promql_expr_test:
+      - expr: synthetique:apdex:ratio_rate1h
+        eval_time: 10m
+        exp_samples:
+          - labels: 'synthetique:apdex:ratio_rate1h'
+            value: 1
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ApdexDegrade
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: ApdexDegrade
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: application, service: webmail}
+            exp_annotations:
+              titre: Expérience utilisateur dégradée (Apdex)
+              resume: "Apdex du parcours sur 30 min : 0.00 (seuil : 0,70, T = 0,5 s par étape)."
+              description: >-
+                Les étapes du parcours (connexion, boîte, ouverture, envoi) sont lentes ou échouent. Comparer leurs
+                durées dans le tableau Expérience utilisateur et la latence p95 de Traefik.
+              dashboard: http://127.0.0.1:3000/d/dsw-experience
+
+  # Plus aucun parcours reçu -> ParcoursSynthetiqueAbsent après 10 min + 5 min.
+  - interval: 1m
+    input_series:
+      - series: 'k6_synthetique_parcours_total{resultat="succes"}'
+        values: "0+1x5"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ParcoursSynthetiqueAbsent
+        exp_alerts: []
+      - eval_time: 22m
+        alertname: ParcoursSynthetiqueAbsent
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: application, service: parcours-synthetique}
+            exp_annotations:
+              titre: Parcours synthétique arrêté
+              resume: "Aucun parcours synthétique reçu depuis 10 minutes : l'expérience utilisateur n'est plus mesurée."
+              description: >-
+                Vérifier le conteneur parcours-synthetique (docker compose -f docker-compose.observability.yml ps)
+                et ses journaux (mot de passe du compte synthetique@, remote write vers Prometheus).
+              dashboard: http://127.0.0.1:3000/d/dsw-experience

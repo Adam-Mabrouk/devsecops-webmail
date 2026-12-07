@@ -486,6 +486,112 @@ def _couleurs_connexions(panneau: dict) -> None:
     panneau["fieldConfig"]["overrides"] = [_couleur("Réussies", "green"), _couleur("Échouées", "red")]
 
 
+# ------------------------------------------------------- Expérience utilisateur
+SYN = 'parcours="synthetique"'
+ETAPES_SYN = (("connexion", "Connexion"), ("boite", "Boîte de réception"), ("ouverture", "Ouverture d'un e-mail"),
+              ("envoi", "Envoi d'un e-mail"))
+
+
+def _noms_etapes() -> list[dict]:
+    """Renomme les séries par étape (label etape -> libellé lisible), dans l'ordre du parcours."""
+    return [{"matcher": {"id": "byName", "options": code},
+             "properties": [{"id": "displayName", "value": f"{i + 1}. {nom}"}]}
+            for i, (code, nom) in enumerate(ETAPES_SYN)]
+
+
+def experience() -> Tableau:
+    t = Tableau("dsw-experience", "Expérience utilisateur",
+                "Parcours synthétique continu (une fois par minute : connexion, boîte de réception, ouverture "
+                "d'un e-mail, envoi), Apdex et objectif de disponibilité (SLO 99 % sur 30 jours) avec son "
+                "budget d'erreur (phase 10 bis).")
+    t.ligne("Alertes")
+    t.alertes_actives(h=5)
+
+    t.ligne("Objectif de service : 99 % de parcours réussis sur 30 jours")
+    t.stat("Disponibilité mesurée (SLI, 30 j)", 5, 5,
+           [cible("100 * synthetique:parcours_succes:ratio_rate30d")], "percent", decimales=2,
+           seuils_=((None, "red"), (99, "green")), sans_valeur=PAS_ENCORE,
+           description="Part des parcours synthétiques complets réussis sur 30 jours glissants (depuis le début "
+                       "des mesures si elles ont moins de 30 jours). Objectif : 99 %.")
+    t.stat("Budget d'erreur restant (30 j)", 5, 5,
+           [cible("100 * synthetique:budget_erreur:restant")], "percent", decimales=1,
+           seuils_=((None, "red"), (0, "orange"), (25, "green")), sans_valeur=PAS_ENCORE,
+           description="Budget = 1 % des parcours sur 30 jours (~432 parcours, ≈ 7 h 12 min d'échec). "
+                       "100 % = intact ; 0 % = épuisé ; négatif = SLO non tenu.")
+    t.stat("Consommation du budget (1 h)", 5, 5,
+           [cible("synthetique:budget_erreur:taux_consommation1h")], "suffix: ×", decimales=1,
+           seuils_=((None, "green"), (1, "yellow"), (6, "orange"), (14.4, "red")), sans_valeur=PAS_ENCORE,
+           description="Taux d'échec rapporté au budget (1 %). 1 = le budget dure exactement 30 jours ; "
+                       "14,4 = 2 % du budget en une heure (alerte critique) ; 6 sur 6 h = alerte warning.")
+    t.stat("Parcours (période)", 9, 5,
+           [cible(f'sum(increase(k6_synthetique_parcours_total{{{SYN}, resultat="succes"}}[$__range])) or vector(0)',
+                  "Réussis", instant=True),
+            cible(f'sum(increase(k6_synthetique_parcours_total{{{SYN}, resultat="echec"}}[$__range])) or vector(0)',
+                  "Échoués", "B", instant=True)],
+           decimales=0, couleur="value", texte="value_and_name", seuils_=((None, "green"),))
+    _couleurs_parcours(t.panneaux[-1])
+    t.courbe("Budget d'erreur restant", 12, 8,
+             [cible("100 * synthetique:budget_erreur:restant", "Budget restant (30 j)")], "percent",
+             description="Chaque parcours échoué consomme ~0,23 % du budget mensuel (1 / 432).")
+    p = t.courbe("Taux de consommation du budget", 12, 8,
+                 [cible("synthetique:budget_erreur:taux_consommation1h", "Sur 1 h"),
+                  cible("synthetique:budget_erreur:taux_consommation6h", "Sur 6 h", "B"),
+                  cible("synthetique:budget_erreur:taux_consommation5m", "Sur 5 min", "C")],
+                 "suffix: ×", min_=0, description="Ligne rouge : 14,4 (alerte critique BudgetErreurConsommationRapide, "
+                                         "sur 1 h ET 5 min). Alerte warning : 6 sur 6 h ET 30 min.")
+    _ligne_seuil(p, 14.4)
+
+    t.ligne("Apdex (seuil T = 0,5 s par étape)")
+    apdex_seuils = ((None, "red"), (0.5, "orange"), (0.7, "yellow"), (0.85, "green"), (0.94, "dark-green"))
+    apdex_texte = [{"type": "range", "options": {"from": 0.94, "to": 1, "result": {"text": "Excellent"}}}]
+    t.stat("Apdex (1 h)", 5, 7, [cible("synthetique:apdex:ratio_rate1h")], decimales=2, seuils_=apdex_seuils,
+           sans_valeur=PAS_ENCORE, sparkline=True,
+           description="(satisfaits + tolérés / 2) / total. Satisfait : étape ≤ 0,5 s ; toléré : ≤ 2 s ; "
+                       "frustré : > 2 s ou échec. ≥ 0,94 excellent, ≥ 0,85 bon, ≥ 0,70 passable (alerte en "
+                       "dessous, sur 30 min), < 0,50 inacceptable.")
+    p = t.jauge_barres("Apdex par étape (1 h)", 7, 7,
+                       [cible("synthetique:apdex_par_etape:ratio_rate1h", "{{etape}}")], seuils_=apdex_seuils,
+                       max_=1, sans_valeur=PAS_ENCORE)
+    p["fieldConfig"]["overrides"] = _noms_etapes()
+    p = t.courbe("Apdex dans le temps", 12, 7,
+                 [cible("synthetique:apdex:ratio_rate1h", "Apdex 1 h"),
+                  cible("synthetique:apdex:ratio_rate30m", "Apdex 30 min", "B")],
+                 min_=0, max_=1, description="Ligne orange : 0,70 (alerte ApdexDegrade sur 30 min).")
+    _ligne_seuil(p, 0.7, "orange")
+
+    t.ligne("Durée de chaque étape du parcours")
+    for code, nom in ETAPES_SYN:
+        t.stat(nom, 6, 4,
+               [cible(f'k6_synthetique_derniere_duree_secondes{{{SYN}, etape="{code}"}}')], "s", decimales=2,
+               seuils_=((None, "green"), (0.5, "yellow"), (2, "red")), sans_valeur=PAS_ENCORE, sparkline=True,
+               description="Durée de l'étape au dernier parcours (somme des requêtes HTTP de l'étape, sans temps "
+                           "de réflexion). Vert ≤ T (0,5 s), jaune ≤ 4 T, rouge au-delà.")
+    p = t.courbe("Durée par étape (dernier parcours, empilée = durée totale)", 12, 9,
+                 [cible(f"k6_synthetique_derniere_duree_secondes{{{SYN}}}", "{{etape}}")], "s", empile=True, min_=0)
+    p["fieldConfig"]["overrides"] = _noms_etapes()
+    p = t.courbe("Durée par étape, p95 sur 15 min", 12, 9,
+                 [cible(f"histogram_quantile(0.95, sum by (etape) "
+                        f"(rate(k6_synthetique_etape_duree_seconds{{{SYN}}}[15m])))", "{{etape}}")], "s", min_=0,
+                 description="Histogramme natif k6 (15 parcours par fenêtre).")
+    p["fieldConfig"]["overrides"] = _noms_etapes()
+    p = t.chronologie("Réussite de chaque étape (par minute)", 24, 6,
+                      [cible(f'1 - clamp_max(sum by (etape) (increase(k6_synthetique_etape_total'
+                             f'{{{SYN}, resultat="echec"}}[90s])), 1)', "{{etape}}")],
+                      correspondances=[{"type": "value", "options": {"0": {"text": "Échec", "color": "red"},
+                                                                     "1": {"text": "OK", "color": "green"}}}],
+                      seuils_=((None, "red"), (1, "green")))
+    p["fieldConfig"]["overrides"] = _noms_etapes()
+
+    t.ligne("Journaux du parcours synthétique")
+    t.journaux("Avertissements et erreurs de k6", 24, 7, '{service="parcours-synthetique"}',
+               description="Le parcours ne journalise que ses erreurs (k6 --quiet).")
+    return t
+
+
+def _couleurs_parcours(panneau: dict) -> None:
+    panneau["fieldConfig"]["overrides"] = [_couleur("Réussis", "green"), _couleur("Échoués", "red")]
+
+
 # ------------------------------------------------------------------ Sécurité
 def securite() -> Tableau:
     t = Tableau("dsw-securite", "Sécurité",
@@ -792,7 +898,8 @@ def tests_de_charge() -> Tableau:
 def main() -> None:
     SORTIE.mkdir(parents=True, exist_ok=True)
     for tableau, fichier in ((infrastructure(), "infrastructure.json"), (application(), "application.json"),
-                             (securite(), "securite.json"), (tests_de_charge(), "tests-de-charge.json")):
+                             (securite(), "securite.json"), (tests_de_charge(), "tests-de-charge.json"),
+                             (experience(), "experience-utilisateur.json")):
         chemin = SORTIE / fichier
         chemin.write_text(json.dumps(tableau.json(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                           newline="\n")
