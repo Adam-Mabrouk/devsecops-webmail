@@ -306,6 +306,24 @@ def infrastructure() -> Tableau:
               cible('sum(rate(node_disk_written_bytes_total{device=~"sd.+"}[$__rate_interval]))', "Écriture", "B")],
              "Bps", surcharges=[_negatif("Écriture")])
 
+    t.ligne("Prévision de saturation (predict_linear)")
+    t.courbe("Disque Docker : espace libre et projection à 24 h", 12, 8,
+             [cible('node_filesystem_avail_bytes{mountpoint="/var/lib"}', "Espace libre"),
+              cible('predict_linear(node_filesystem_avail_bytes{mountpoint="/var/lib"}[6h], 24 * 3600)',
+                    "Projection à 24 h (tendance 6 h)", "B")],
+             "bytes", description="Projection sous 0 (et disque à plus de 50 %) pendant 30 min : alerte "
+                                  "DisqueBientotPlein.")
+    t.courbe("Mémoire : projection à 2 h rapportée à la limite", 12, 8,
+             [cible(f"100 * max by ({SVC}) (predict_linear(container_memory_working_set_bytes{{{SVC}!=\"\"}}[1h], 2 * 3600)) "
+                    f"/ max by ({SVC}) (container_spec_memory_limit_bytes{{{SVC}!=\"\"}} > 0)", f"{{{{{SVC}}}}}"),
+              cible('100 * predict_linear(jvm_memory_used_bytes{job="greenmail-jvm", area="heap"}[30m], 3600) '
+                    '/ on (instance) jvm_memory_max_bytes{job="greenmail-jvm", area="heap"}',
+                    "Tas Java GreenMail (projection à 1 h)", "B")],
+             "percent", min_=0, legende_droite=True,
+             description="Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes "
+                         "MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu).")
+    _ligne_seuil(t.panneaux[-1], 100)
+
     t.ligne("Conteneurs (cAdvisor)")
     t.courbe("CPU par conteneur", 12, 9,
              [cible(f"sum by ({SVC}) (rate(container_cpu_usage_seconds_total{{{sel}}}[$__rate_interval])) * 100",
@@ -448,6 +466,28 @@ def application() -> Tableau:
                         "[$__rate_interval])))", "k6 (client)", "B")],
                  "s", min_=0, description="Ligne rouge : objectif des tests de charge (p95 < 800 ms).")
     _ligne_seuil(p, SLO_P95)
+
+    t.ligne("Détection d'anomalies (référence dynamique)")
+    t.courbe("Trafic et sa normale (moyenne ± 3 écarts-types)", 12, 8,
+             [cible("traefik:requetes:rate5m", "Trafic (5 min)"),
+              cible("traefik:requetes:moyenne1h + 3 * clamp_min(traefik:requetes:ecart_type1h, 0.1)",
+                    "Normale + 3σ", "B"),
+              cible("clamp_min(traefik:requetes:moyenne1h - 3 * clamp_min(traefik:requetes:ecart_type1h, 0.1), 0)",
+                    "Normale − 3σ", "C"),
+              cible("traefik:requetes:rate5m_meme_heure", "Même heure (hier / semaine passée)", "D")],
+             "reqps", min_=0,
+             surcharges=[_couleur("Trafic (5 min)", "blue"), _couleur("Normale + 3σ", "orange"),
+                         _couleur("Normale − 3σ", "orange"), _couleur("Même heure (hier / semaine passée)", "purple")],
+             description="Référence : l'heure qui précède les 15 dernières minutes. Hors de la bande pendant "
+                         "5 min (et à plus de 0,5 req/s) : alerte TraficAnormal. Trois fois plus ou moins qu'à la "
+                         "même heure : TraficInhabituelPourLHeure.")
+    t.courbe("Scores z (écart à la normale, en écarts-types)", 12, 8,
+             [cible("traefik:requetes:score_z1h", "Trafic"),
+              cible("traefik:latence_p95:score_z1h", "Latence p95", "B"),
+              cible("roundcube:connexions_echouees:score_z1h", "Connexions échouées", "C")],
+             description="Au-delà de 3 (ligne rouge) : valeur hors des ~99,7 % habituels. Alertes TraficAnormal, "
+                         "LatenceAnormale, ConnexionsEchoueesAnormales (avec garde-fous).")
+    _ligne_seuil(t.panneaux[-1], 3)
 
     t.ligne("Livraison continue (agent de déploiement)")
     t.stat("Version en service", 6, 5,

@@ -1227,7 +1227,7 @@
     {
       "type": "row",
       "id": 17,
-      "title": "Conteneurs (cAdvisor)",
+      "title": "Prévision de saturation (predict_linear)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -1240,6 +1240,194 @@
     {
       "type": "timeseries",
       "id": 18,
+      "title": "Disque Docker : espace libre et projection à 24 h",
+      "description": "Projection sous 0 (et disque à plus de 50 %) pendant 30 min : alerte DisqueBientotPlein.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "node_filesystem_avail_bytes{mountpoint=\"/var/lib\"}",
+          "legendFormat": "Espace libre",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "predict_linear(node_filesystem_avail_bytes{mountpoint=\"/var/lib\"}[6h], 24 * 3600)",
+          "legendFormat": "Projection à 24 h (tendance 6 h)",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 19,
+      "title": "Mémoire : projection à 2 h rapportée à la limite",
+      "description": "Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 36,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * max by (container_label_com_docker_compose_service) (predict_linear(container_memory_working_set_bytes{container_label_com_docker_compose_service!=\"\"}[1h], 2 * 3600)) / max by (container_label_com_docker_compose_service) (container_spec_memory_limit_bytes{container_label_com_docker_compose_service!=\"\"} > 0)",
+          "legendFormat": "{{container_label_com_docker_compose_service}}",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "100 * predict_linear(jvm_memory_used_bytes{job=\"greenmail-jvm\", area=\"heap\"}[30m], 3600) / on (instance) jvm_memory_max_bytes{job=\"greenmail-jvm\", area=\"heap\"}",
+          "legendFormat": "Tas Java GreenMail (projection à 1 h)",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "transparent"
+              },
+              {
+                "value": 100,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "row",
+      "id": 20,
+      "title": "Conteneurs (cAdvisor)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "id": 21,
       "title": "CPU par conteneur",
       "description": "100 % = un cœur entièrement utilisé.",
       "datasource": {
@@ -1248,7 +1436,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 45,
         "w": 12,
         "h": 9
       },
@@ -1308,7 +1496,7 @@
     },
     {
       "type": "timeseries",
-      "id": 19,
+      "id": 22,
       "title": "Mémoire par conteneur (working set)",
       "description": "",
       "datasource": {
@@ -1317,7 +1505,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 36,
+        "y": 45,
         "w": 12,
         "h": 9
       },
@@ -1377,7 +1565,7 @@
     },
     {
       "type": "timeseries",
-      "id": 20,
+      "id": 23,
       "title": "Réseau par conteneur (reçu + / émis −)",
       "description": "",
       "datasource": {
@@ -1386,7 +1574,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 45,
+        "y": 54,
         "w": 12,
         "h": 9
       },
@@ -1469,7 +1657,7 @@
     },
     {
       "type": "timeseries",
-      "id": 21,
+      "id": 24,
       "title": "Disque par conteneur (lecture + / écriture −)",
       "description": "",
       "datasource": {
@@ -1478,7 +1666,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 45,
+        "y": 54,
         "w": 12,
         "h": 9
       },
@@ -1561,12 +1749,12 @@
     },
     {
       "type": "row",
-      "id": 22,
+      "id": 25,
       "title": "Parcours web pendant les tests de charge (k6)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 54,
+        "y": 63,
         "w": 24,
         "h": 1
       },
@@ -1574,7 +1762,7 @@
     },
     {
       "type": "timeseries",
-      "id": 23,
+      "id": 26,
       "title": "CPU des conteneurs du parcours web (+ VU k6)",
       "description": "100 % = un cœur. L'alerte CpuConteneurEleve se déclenche au-delà de 80 % pendant 2 min.",
       "datasource": {
@@ -1583,7 +1771,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 55,
+        "y": 64,
         "w": 12,
         "h": 12
       },
@@ -1726,7 +1914,7 @@
     },
     {
       "type": "timeseries",
-      "id": 24,
+      "id": 27,
       "title": "Mémoire en % de la limite (+ VU k6)",
       "description": "Working set / mem_limit. L'alerte MemoireConteneurElevee se déclenche au-delà de 85 %.",
       "datasource": {
@@ -1735,7 +1923,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 55,
+        "y": 64,
         "w": 12,
         "h": 12
       },
@@ -1879,7 +2067,7 @@
     },
     {
       "type": "timeseries",
-      "id": 25,
+      "id": 28,
       "title": "GreenMail : tas Java (+ VU k6)",
       "description": "Mesuré dans la JVM (JMX exporter), contrairement à la mémoire du conteneur : avec -Xms = -Xmx, le tas est réservé d'avance et cAdvisor le voit toujours plein.",
       "datasource": {
@@ -1888,7 +2076,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 67,
+        "y": 76,
         "w": 12,
         "h": 9
       },
@@ -2012,7 +2200,7 @@
     },
     {
       "type": "timeseries",
-      "id": 26,
+      "id": 29,
       "title": "GreenMail : temps passé en ramasse-miettes (+ VU k6)",
       "description": "Part du temps (100 % = une seconde de ramasse-miettes par seconde ; plusieurs threads G1 peuvent dépasser 100 %). Une hausse continue annonce l'OutOfMemoryError.",
       "datasource": {
@@ -2021,7 +2209,7 @@
       },
       "gridPos": {
         "x": 12,
-        "y": 67,
+        "y": 76,
         "w": 12,
         "h": 9
       },
@@ -2134,12 +2322,12 @@
     },
     {
       "type": "row",
-      "id": 27,
+      "id": 30,
       "title": "Mémoire actuelle",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 76,
+        "y": 85,
         "w": 24,
         "h": 1
       },
@@ -2147,7 +2335,7 @@
     },
     {
       "type": "bargauge",
-      "id": 28,
+      "id": 31,
       "title": "Mémoire actuelle par conteneur",
       "description": "",
       "datasource": {
@@ -2156,7 +2344,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 77,
+        "y": 86,
         "w": 24,
         "h": 11
       },

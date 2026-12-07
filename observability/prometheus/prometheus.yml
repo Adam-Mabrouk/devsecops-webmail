@@ -14,6 +14,7 @@ alerting:
 rule_files:
   - /etc/prometheus/alert.rules.yml
   - /etc/prometheus/experience.rules.yml   # Apdex et SLO du parcours synthétique (phase 10 bis)
+  - /etc/prometheus/anomalies.rules.yml    # détection d'anomalies, référence dynamique (phase 10 bis)
 
 scrape_configs:
   # --- Application ---

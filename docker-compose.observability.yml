@@ -32,6 +32,7 @@ services:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./observability/prometheus/alert.rules.yml:/etc/prometheus/alert.rules.yml:ro
       - ./observability/prometheus/experience.rules.yml:/etc/prometheus/experience.rules.yml:ro
+      - ./observability/prometheus/anomalies.rules.yml:/etc/prometheus/anomalies.rules.yml:ro
       - prometheus-data:/prometheus
     ports:
       - "127.0.0.1:9090:9090"

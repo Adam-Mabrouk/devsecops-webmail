@@ -1,0 +1,165 @@
+# Tests unitaires de la détection d'anomalies (référence dynamique ; phase 10 bis).
+#   docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/etc/prometheus" \
+#     prom/prometheus:v3.16.0 test rules /etc/prometheus/tests/anomalies.rules.test.yml
+rule_files:
+  - ../anomalies.rules.yml
+evaluation_interval: 1m
+
+tests:
+  # Score z : trafic bruité autour de 1 req/s pendant 70 min (aucune alerte), puis pic à 5 req/s :
+  # à plus de 3 écarts-types de la référence (heure précédant les 15 dernières minutes)
+  # -> TraficAnormal après le « for: 5m ».
+  - interval: 1m
+    input_series:
+      - series: 'traefik_entrypoint_requests_total{entrypoint="web", code="200"}'
+        values: "0 66 120 186 240 306 360 426 480 546 600 666 720 786 840 906 960 1026 1080 1146 1200 1266 1320 1386 1440 1506 1560 1626 1680 1746 1800 1866 1920 1986 2040 2106 2160 2226 2280 2346 2400 2466 2520 2586 2640 2706 2760 2826 2880 2946 3000 3066 3120 3186 3240 3306 3360 3426 3480 3546 3600 3666 3720 3786 3840 3906 3960 4026 4080 4146 4200 4500 4800 5100 5400 5700 6000 6300 6600 6900 7200 7500 7800 8100 8400 8700 9000 9300 9600 9900 10200 10500 10800 11100 11400 11700 12000 12300 12600 12900"
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: TraficAnormal
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: TraficAnormal
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: application, service: webmail, detection: dynamique}
+            exp_annotations:
+              titre: Trafic anormal (écart à la dernière heure)
+              resume: "Le trafic s'écarte de 40.0 écarts-types de sa moyenne sur 1 h (seuil : 3)."
+              description: >-
+                Trafic inhabituel par rapport à la normale récente, sans franchir de seuil fixe. Hausse : robot,
+                scan, attaque ou test de charge (tableau Sécurité, logs d'accès Traefik). Baisse : utilisateurs
+                bloqués en amont (réseau, DNS, Traefik).
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+      # Le score z lui-même : nul en régime établi (valeur au niveau de la moyenne, à 1 req/s près).
+      - eval_time: 65m
+        alertname: TraficInhabituelPourLHeure
+        exp_alerts: []
+
+  # Garde-fou : trafic quasi constant (écart-type minuscule), variation de 0,2 req/s -> score z
+  # énorme, mais écart absolu < 0,5 req/s -> pas d'alerte.
+  - interval: 1m
+    input_series:
+      - series: 'traefik_entrypoint_requests_total{entrypoint="web", code="200"}'
+        values: "0+60x70 4200+72x30"
+    alert_rule_test:
+      - eval_time: 95m
+        alertname: TraficAnormal
+        exp_alerts: []
+
+  # Même heure : 1 req/s hier, 5 req/s aujourd'hui à la même heure -> TraficInhabituelPourLHeure
+  # (pas d'historique d'une semaine : référence = hier seul).
+  - interval: 1m
+    input_series:
+      - series: 'traefik_entrypoint_requests_total{entrypoint="web", code="200"}'
+        values: "0+60x1500 90000+300x120"
+    alert_rule_test:
+      - eval_time: 1d
+        alertname: TraficInhabituelPourLHeure
+        exp_alerts: []
+      - eval_time: 1d2h30m
+        alertname: TraficInhabituelPourLHeure
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: application, service: webmail, detection: dynamique}
+            exp_annotations:
+              titre: Trafic inhabituel pour cette heure
+              resume: "5.00 requêtes/s, contre une moyenne habituelle à la même heure 3 fois différente."
+              description: >-
+                Comparaison avec la même heure hier (et la semaine dernière si disponible) : capte un trafic
+                normal en journée mais anormal la nuit, ou une baisse d'usage inexpliquée.
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+
+  # Force brute distribuée : une connexion échouée toutes les 10 min (bruit), puis 6 par minute.
+  - interval: 1m
+    input_series:
+      - series: 'loki_process_custom_roundcube_logins_total{service="roundcube", result="failure", client_ip="203.0.113.1"}'
+        values: "0x9 1x9 2x9 3x9 4x9 5x9 6x9 7+6x30"
+    alert_rule_test:
+      - eval_time: 69m
+        alertname: ConnexionsEchoueesAnormales
+        exp_alerts: []
+      - eval_time: 85m
+        alertname: ConnexionsEchoueesAnormales
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: securite, service: roundcube, detection: dynamique}
+            exp_annotations:
+              titre: Échecs de connexion anormaux (toutes adresses)
+              resume: "Les connexions échouées s'écartent de 9.8 écarts-types de leur moyenne sur 1 h."
+              description: >-
+                Hausse des échecs de connexion sans adresse IP dominante : force brute distribuée ou bourrage
+                d'identifiants (credential stuffing). Voir les comptes visés dans le tableau Sécurité.
+              dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+  # Disque : 400 Gio libres sur 1 To, -20 Gio par heure -> plein dans 20 h -> alerte (prévision).
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{mountpoint="/var/lib", fstype="ext4", device="/dev/sdd", job="node-exporter", instance="node-exporter:9100"}'
+        values: "400000000000-333333333x480"
+      - series: 'node_filesystem_size_bytes{mountpoint="/var/lib", fstype="ext4", device="/dev/sdd", job="node-exporter", instance="node-exporter:9100"}'
+        values: "1000000000000x480"
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: DisqueBientotPlein
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: infrastructure, service: hote, detection: prevision,
+                         mountpoint: /var/lib, fstype: ext4, device: /dev/sdd, job: node-exporter,
+                         instance: "node-exporter:9100"}
+            exp_annotations:
+              titre: Disque plein d'ici 24 h (prévision)
+              resume: "À ce rythme, le disque /var/lib sera plein dans moins de 24 h."
+              description: >-
+                Projection linéaire de l'espace libre sur les 6 dernières heures. Causes probables : journaux,
+                images Docker, rapports de sécurité, données Prometheus / Loki. docker system df pour le détail.
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+  # Disque stable (même niveau de remplissage) -> aucune prévision de saturation.
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{mountpoint="/var/lib", fstype="ext4", device="/dev/sdd", job="node-exporter", instance="node-exporter:9100"}'
+        values: "400000000000x480"
+      - series: 'node_filesystem_size_bytes{mountpoint="/var/lib", fstype="ext4", device="/dev/sdd", job="node-exporter", instance="node-exporter:9100"}'
+        values: "1000000000000x480"
+    alert_rule_test:
+      - eval_time: 7h
+        alertname: DisqueBientotPlein
+        exp_alerts: []
+
+  # Conteneur à 70 % de sa limite (512 Mio), +60 Mio par heure -> limite atteinte en < 2 h.
+  - interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{container_label_com_docker_compose_service="roundcube", id="/docker/abc"}'
+        values: "375809638+1048576x150"
+      - series: 'container_spec_memory_limit_bytes{container_label_com_docker_compose_service="roundcube", id="/docker/abc"}'
+        values: "536870912x150"
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: MemoireConteneurSaturationPrevue
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: infrastructure, detection: prevision,
+                         container_label_com_docker_compose_service: roundcube}
+            exp_annotations:
+              titre: Mémoire d'un conteneur saturée d'ici 2 h (prévision)
+              resume: "À ce rythme, « roundcube » atteindra sa limite mémoire dans moins de 2 h."
+              description: >-
+                Croissance régulière de la mémoire (fuite, cache sans limite). Le noyau tuera le processus (OOM)
+                à la limite. Redémarrer le conteneur pour gagner du temps, puis chercher la cause.
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+  # Tas Java de GreenMail : 400 Mio sur 640, +4 Mio par minute -> maximum atteint dans l'heure.
+  - interval: 1m
+    input_series:
+      - series: 'jvm_memory_used_bytes{job="greenmail-jvm", instance="mailserver:9404", area="heap"}'
+        values: "419430400+4194304x60"
+      - series: 'jvm_memory_max_bytes{job="greenmail-jvm", instance="mailserver:9404", area="heap"}'
+        values: "671088640x60"
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: TasJavaGreenMailSaturationPrevu
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: infrastructure, service: mailserver, detection: prevision,
+                         instance: "mailserver:9404"}
+            exp_annotations:
+              titre: Tas Java de GreenMail saturé d'ici 1 h (prévision)
+              resume: "À ce rythme, le tas Java de GreenMail atteindra son maximum dans moins d'une heure."
+              description: >-
+                GreenMail garde les e-mails en mémoire ; tas plein = OutOfMemoryError puis plus d'IMAP (phase 10).
+                Alléger les boîtes (scripts/test_charge.py alleger_boite) ou redémarrer mailserver (e-mails perdus).
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
