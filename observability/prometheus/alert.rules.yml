@@ -235,6 +235,62 @@ groups:
             Vérifier le serveur mail et la base (tableau Infrastructure), puis les processus Apache.
           dashboard: http://127.0.0.1:3000/d/dsw-application
 
+  # ------------------------------------------------------------ Livraison continue
+  - name: deploiement
+    rules:
+      - alert: DeploiementAnnule
+        # Phase 10 bis : l'agent a déployé une nouvelle image, les sondes ont échoué, il est
+        # revenu à la version précédente (deploiement/agent.py). La version publiée sur main ne
+        # fonctionne pas en production : à corriger avant la prochaine publication.
+        expr: increase(deploiement_total{resultat=~"retour_arriere|echec_retour_arriere"}[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          domaine: application
+          service: webmail
+        annotations:
+          titre: Déploiement annulé (retour arrière automatique)
+          resume: "L'agent a annulé un déploiement ({{ $labels.resultat }}) : les sondes ont échoué sur la nouvelle version."
+          description: >-
+            La version publiée sur ghcr.io (étiquette main) a été déployée puis retirée. Elle est mise sur
+            liste noire par l'agent. Voir l'annotation dans Grafana et les journaux de agent-deploiement (Loki).
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
+      - alert: SignatureImageRefusee
+        # Une image non signée par publication.yml (main) est apparue sur l'étiquette suivie :
+        # publication hors chaîne, ou compromission du registre. Elle n'a pas été déployée.
+        expr: increase(deploiement_total{resultat="signature_refusee"}[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          domaine: securite
+          service: chaine-ci-cd
+        annotations:
+          titre: Image refusée (signature invalide)
+          resume: "L'agent de déploiement a refusé une image dont la signature ne correspond pas au workflow de main."
+          description: >-
+            Une image a été poussée sur ghcr.io hors de la chaîne validée (security gate, DAST, publication
+            signée). Elle n'a pas été déployée. Vérifier qui l'a publiée (onglet Packages de GitHub).
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
+      - alert: AgentDeploiementInjoignable
+        # L'agent ne lit plus le registre : les nouvelles versions validées ne sont plus déployées.
+        expr: >-
+          (time() - deploiement_verification_registre_timestamp_seconds > 900)
+            or (up{job="deploiement-agent"} == 0)
+        for: 5m
+        labels:
+          severity: warning
+          domaine: application
+          service: deploiement
+        annotations:
+          titre: Agent de déploiement bloqué
+          resume: "L'agent de déploiement ne lit plus le registre ghcr.io (ou ne répond plus) depuis plus de 15 min."
+          description: >-
+            Les versions validées par la CI ne sont plus déployées. Vérifier docker compose -f
+            docker-compose.deploiement.yml ps, la connexion Internet et les journaux de l'agent.
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
   # ------------------------------------------------------------------ Sécurité
   - name: securite
     rules:
@@ -294,6 +350,26 @@ groups:
             À l'échéance, les vulnérabilités qu'elle couvre bloquent de nouveau la pipeline (security gate)
             et redeviennent actives dans DefectDojo. Corriger, ou prolonger l'exception dans
             security/exceptions.yml avec une justification à jour.
+          dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+      - alert: SynchronisationDefectDojoEnRetard
+        # Phase 10 bis : l'import dans DefectDojo est automatique (defectdojo-sync, toutes les 5 min).
+        # S'il ne vérifie plus GitHub (jeton expiré, réseau, DefectDojo arrêté), les vulnérabilités
+        # des nouveaux commits n'arrivent plus dans DefectDojo ni dans Grafana.
+        expr: >-
+          (time() - defectdojo_sync_verification_timestamp_seconds > 1800)
+            or (up{job="defectdojo-sync"} == 0)
+        for: 5m
+        labels:
+          severity: warning
+          domaine: securite
+          service: chaine-ci-cd
+        annotations:
+          titre: Synchronisation DefectDojo en retard
+          resume: "defectdojo-sync n'a pas vérifié GitHub depuis plus de 30 min (ou ne répond plus)."
+          description: >-
+            Les rapports des nouvelles exécutions sur main ne sont plus importés dans DefectDojo. Consulter les
+            journaux du conteneur defectdojo-sync (jeton GITHUB_TOKEN expiré ? DefectDojo arrêté ?).
           dashboard: http://127.0.0.1:3000/d/dsw-securite
 
       - alert: SourceSecuriteInjoignable

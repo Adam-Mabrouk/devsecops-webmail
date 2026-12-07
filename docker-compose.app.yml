@@ -72,7 +72,10 @@ services:
   roundcube:
     build:
       context: ./app
-    image: webmail-roundcube:local
+    # Image locale par défaut (construite depuis app/). En livraison continue (phase 10 bis),
+    # l'agent de déploiement écrit dans .env ROUNDCUBE_IMAGE=ghcr.io/…@sha256:… (image signée,
+    # validée par la security gate et le DAST) : un « up » manuel garde alors cette version.
+    image: ${ROUNDCUBE_IMAGE:-webmail-roundcube:local}
     restart: unless-stopped
     mem_limit: 512m
     depends_on:

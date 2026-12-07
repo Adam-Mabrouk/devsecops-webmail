@@ -97,12 +97,22 @@ scrape_configs:
     static_configs:
       - targets: ["mailserver:9404"]
 
+  # --- Livraison continue (phase 10 bis) : agent de déploiement (docker-compose.deploiement.yml) ---
+  - job_name: deploiement-agent
+    static_configs:
+      - targets: ["agent-deploiement:9130"]
+
   # --- Sécurité (phase 9) : DefectDojo, exceptions.yml, GitHub Actions ---
   # Démarré avec docker-compose.security.yml ; absent = cible « down », sans autre effet.
   - job_name: security-exporter
     scrape_interval: 60s          # les sources ne changent pas plus vite
     static_configs:
       - targets: ["security-exporter:9120"]
+  # Import automatique des rapports dans DefectDojo (phase 10 bis, conteneur defectdojo-sync).
+  - job_name: defectdojo-sync
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["defectdojo-sync:9121"]
 
   # --- Pile d'observabilité elle-même ---
   - job_name: prometheus

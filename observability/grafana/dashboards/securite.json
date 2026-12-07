@@ -29,7 +29,26 @@
     "list": []
   },
   "annotations": {
-    "list": []
+    "list": [
+      {
+        "name": "Déploiements",
+        "enable": true,
+        "hide": false,
+        "iconColor": "#8F3BB8",
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "target": {
+          "type": "tags",
+          "tags": [
+            "deploiement"
+          ],
+          "matchAny": true,
+          "limit": 100
+        }
+      }
+    ]
   },
   "links": [
     {
@@ -861,7 +880,7 @@
       "type": "stat",
       "id": 12,
       "title": "Dernier import dans DefectDojo",
-      "description": "python scripts/sync_defectdojo.py (après chaque exécution sur main).",
+      "description": "Import automatique par le conteneur defectdojo-sync (phase 10 bis) dès qu'une exécution de security.yml ou deploy-dast.yml se termine sur main (vérification toutes les 5 min).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -869,7 +888,7 @@
       "gridPos": {
         "x": 12,
         "y": 23,
-        "w": 12,
+        "w": 6,
         "h": 6
       },
       "targets": [
@@ -923,8 +942,82 @@
       }
     },
     {
-      "type": "row",
+      "type": "stat",
       "id": 13,
+      "title": "Synchronisation automatique",
+      "description": "Temps écoulé depuis la dernière vérification de GitHub par defectdojo-sync (toutes les 300 s). Au-delà de 30 min : alerte SynchronisationDefectDojoEnRetard.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 23,
+        "w": 6,
+        "h": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "time() - defectdojo_sync_verification_timestamp_seconds{job=\"defectdojo-sync\"}",
+          "legendFormat": "",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "green"
+              },
+              {
+                "value": 900,
+                "color": "orange"
+              },
+              {
+                "value": 1800,
+                "color": "red"
+              }
+            ]
+          },
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "noValue": "Arrêtée",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "auto",
+        "justifyMode": "center",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false
+      }
+    },
+    {
+      "type": "row",
+      "id": 14,
       "title": "Exceptions de sécurité (security/exceptions.yml)",
       "collapsed": false,
       "gridPos": {
@@ -937,7 +1030,7 @@
     },
     {
       "type": "stat",
-      "id": 14,
+      "id": 15,
       "title": "Exceptions actives",
       "description": "Exceptions non expirées : chacune a une justification, un responsable et une date de fin.",
       "datasource": {
@@ -1002,7 +1095,7 @@
     },
     {
       "type": "stat",
-      "id": 15,
+      "id": 16,
       "title": "Prochaine expiration",
       "description": "Alerte ExceptionSecuriteExpireBientot sous 7 jours : à l'échéance, la security gate bloque de nouveau.",
       "datasource": {
@@ -1075,7 +1168,7 @@
     },
     {
       "type": "bargauge",
-      "id": 16,
+      "id": 17,
       "title": "Temps restant par exception",
       "description": "",
       "datasource": {
@@ -1150,7 +1243,7 @@
     },
     {
       "type": "row",
-      "id": 17,
+      "id": 18,
       "title": "Pipelines GitHub Actions (dernière exécution terminée sur main)",
       "collapsed": false,
       "gridPos": {
@@ -1163,7 +1256,7 @@
     },
     {
       "type": "stat",
-      "id": 18,
+      "id": 19,
       "title": "Statut",
       "description": "API GitHub publique (sans jeton) : security.yml (SAST, SCA, secrets, image, gate) et deploy-dast.yml (ZAP, gate DAST).",
       "datasource": {
@@ -1241,7 +1334,7 @@
     },
     {
       "type": "stat",
-      "id": 19,
+      "id": 20,
       "title": "Dernière exécution",
       "description": "",
       "datasource": {
@@ -1306,7 +1399,7 @@
     },
     {
       "type": "stat",
-      "id": 20,
+      "id": 21,
       "title": "Durée",
       "description": "",
       "datasource": {
@@ -1371,7 +1464,7 @@
     },
     {
       "type": "state-timeline",
-      "id": 21,
+      "id": 22,
       "title": "Statut dans le temps",
       "description": "",
       "datasource": {
@@ -1448,7 +1541,7 @@
     },
     {
       "type": "stat",
-      "id": 22,
+      "id": 23,
       "title": "Sources des métriques de sécurité",
       "description": "DefectDojo, exceptions.yml et API GitHub. Alerte SourceSecuriteInjoignable après 15 min.",
       "datasource": {
@@ -1526,7 +1619,7 @@
     },
     {
       "type": "row",
-      "id": 23,
+      "id": 24,
       "title": "Authentification au webmail",
       "collapsed": false,
       "gridPos": {
@@ -1539,7 +1632,7 @@
     },
     {
       "type": "stat",
-      "id": 24,
+      "id": 25,
       "title": "Connexions échouées (période)",
       "description": "",
       "datasource": {
@@ -1611,7 +1704,7 @@
     },
     {
       "type": "stat",
-      "id": 25,
+      "id": 26,
       "title": "Adresses IP distinctes en échec",
       "description": "",
       "datasource": {
@@ -1683,7 +1776,7 @@
     },
     {
       "type": "bargauge",
-      "id": 26,
+      "id": 27,
       "title": "Connexions échouées par adresse IP",
       "description": "IP réelle du client (en-tête X-Forwarded-For posé par Traefik).",
       "datasource": {
@@ -1751,7 +1844,7 @@
     },
     {
       "type": "timeseries",
-      "id": 27,
+      "id": 28,
       "title": "Connexions échouées dans le temps",
       "description": "",
       "datasource": {
@@ -1820,7 +1913,7 @@
     },
     {
       "type": "bargauge",
-      "id": 28,
+      "id": 29,
       "title": "Comptes visés par les échecs",
       "description": "",
       "datasource": {
@@ -1888,7 +1981,7 @@
     },
     {
       "type": "timeseries",
-      "id": 29,
+      "id": 30,
       "title": "Connexions échouées sur 5 min glissantes, par IP (seuil d'alerte : 10)",
       "description": "Série calculée par le ruler de Loki et écrite dans Prometheus ; l'alerte ForceBruteConnexion se déclenche au-delà de 10.",
       "datasource": {
@@ -1973,7 +2066,7 @@
     },
     {
       "type": "logs",
-      "id": 30,
+      "id": 31,
       "title": "Détail des connexions échouées",
       "description": "",
       "datasource": {
@@ -2016,7 +2109,7 @@
     },
     {
       "type": "row",
-      "id": 31,
+      "id": 32,
       "title": "Requêtes rejetées (Traefik)",
       "collapsed": false,
       "gridPos": {
@@ -2029,7 +2122,7 @@
     },
     {
       "type": "bargauge",
-      "id": 32,
+      "id": 33,
       "title": "Réponses 4xx par adresse IP",
       "description": "",
       "datasource": {
@@ -2097,7 +2190,7 @@
     },
     {
       "type": "timeseries",
-      "id": 33,
+      "id": 34,
       "title": "Réponses 401 / 403 / 404",
       "description": "",
       "datasource": {

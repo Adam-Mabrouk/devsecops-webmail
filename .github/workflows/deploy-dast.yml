@@ -10,6 +10,9 @@
 #    de « Sécurité » déclenche donc aussi un DAST hebdomadaire ;
 #  - sur pull request vers main ; manuellement (workflow_dispatch).
 #
+# Phase 10 bis : sur main, si tout réussit, « Publication de l'image » (publication.yml)
+# publie l'image signée sur ghcr.io ; l'artefact commit-teste lui indique le commit validé.
+#
 # Épinglage : actions par SHA, images ZAP et k6 par version + empreinte sha256.
 name: Déploiement et DAST
 
@@ -191,6 +194,26 @@ jobs:
           name: security-gate-dast
           path: reports/gate/
           if-no-files-found: warn
+          retention-days: 30
+
+      # Lu par « Publication de l'image » (phase 10 bis) : le commit réellement déployé et
+      # attaqué, et l'exécution « Sécurité » qui a validé ce même commit.
+      - name: Commit testé (pour la publication)
+        if: ${{ github.event_name == 'workflow_run' }}
+        env:
+          RUN_SECURITE: ${{ github.event.workflow_run.id }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/commit"
+          printf 'COMMIT=%s\nRUN_SECURITE=%s\n' "$COMMIT" "$RUN_SECURITE" > "$RUNNER_TEMP/commit/commit-teste.env"
+          cat "$RUNNER_TEMP/commit/commit-teste.env"
+
+      - name: Publication du commit testé
+        if: ${{ github.event_name == 'workflow_run' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: commit-teste
+          path: ${{ runner.temp }}/commit/commit-teste.env
+          if-no-files-found: error
           retention-days: 30
 
   k6-smoke:
