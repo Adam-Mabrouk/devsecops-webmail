@@ -14,3 +14,10 @@ ADD --chmod=755 --checksum=sha256:0ad843261c567d1924a017d542e14c40f2afff523d940c
     https://github.com/prometheus/jmx_exporter/releases/download/1.7.0/jmx_prometheus_javaagent-1.7.0.jar \
     /opt/jmx/jmx_prometheus_javaagent.jar
 COPY --chmod=755 jmx-exporter.yml /opt/jmx/config.yml
+
+# Explicites pour l'analyse de configuration (Trivy DS-0002, DS-0026), même si l'image de base
+# tourne déjà sous l'utilisateur greenmail (UID/GID 999, numériques comme pour Roundcube) :
+# jamais root, et un contrôle de santé porté par l'image (le compose garde le sien).
+USER 999:999
+HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=10 \
+  CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3143"]

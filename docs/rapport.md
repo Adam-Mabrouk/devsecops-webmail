@@ -1071,4 +1071,5 @@ L'hypothèse de la section 8.4 est désormais **mesurée** : le tas grossit avec
 | Inhibition par une source de même fenêtre (5 min) : la force brute est partie 20 s avant la fin de la source | Fenêtre de 7 min, puis nouvel essai : 41 s de marge mesurée |
 | Agent JMX illisible pour l'utilisateur `greenmail` : `ADD --chmod=644` s'applique aussi au dossier qu'il crée | Mode 755 |
 | Tableau Application : le panneau « classes de statut » mesurait encore au niveau du service (503 absents) | Point d'entrée, capture 53 reprise |
+| Check « Trivy » (code scanning) rouge sur la PR : `mailserver/Dockerfile` sans `USER` (DS-0002, high) ni `HEALTHCHECK` (DS-0026) ; l'image de base tourne pourtant sous `greenmail` | `USER 999:999` et `HEALTHCHECK` explicites ; `trivy config` : 0 problème |
 | La capture en direct d'Alertmanager attendait `ForceBruteConnexion`, qui n'arrive qu'en fin de palier (comptage Loki en retard) | Capture déclenchée à l'apparition de l'alerte dans Alertmanager |
