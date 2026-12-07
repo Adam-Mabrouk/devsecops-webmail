@@ -23,7 +23,8 @@ Deux modes :
     python scripts/demo_soutenance.py --mode complet
     python scripts/demo_soutenance.py --etape 9         # reprendre à l'étape 9
     python scripts/demo_soutenance.py --liste           # plan, sans rien exécuter
-Options : --sans-navigateur (n'ouvre pas les URL), --sans-pause (répétition chronométrée).
+Options : --sans-navigateur (n'ouvre pas les URL), --sans-pause (enchaîne sans attendre),
+--simuler (répétition : chaque étape dure au moins sa durée visée, comme si l'on parlait).
 
 Remise à zéro pour rejouer : python scripts/remise_a_zero_demo.py (voir docs/scenarios-demo.md).
 Bibliothèque standard uniquement (+ gh, git, docker dans le PATH).
@@ -325,6 +326,7 @@ class Contexte:
     mode: str
     navigateur: bool
     pause: bool
+    simuler: bool = False
     etat: dict = field(default_factory=lambda: lire_etat())
     k6: subprocess.Popen | None = None
 
@@ -451,7 +453,9 @@ def a_correction(c: Contexte) -> None:
 
 def a_defectdojo(c: Contexte) -> None:
     try:
-        series = prometheus('sum by (tool, severity) (security_findings{severity=~"critical|high"})')
+        series = prometheus('sum by (tool, severity) (security_findings{severity=~"critical|high"}) > 0')
+        if not series:
+            info("aucune vulnérabilité Critical ou High active")
         for s in sorted(series, key=lambda s: (s["metric"]["severity"], s["metric"]["tool"])):
             info(f"security_findings{{tool=\"{s['metric']['tool']}\", severity=\"{s['metric']['severity']}\"}} = {s['value'][1]}")
     except OSError as e:
@@ -723,7 +727,9 @@ def derouler(c: Contexte, ordre: list[str], depart: int) -> None:
             if c.navigateur:
                 webbrowser.open(u)
         print(f"\n  {GRAS}À DIRE{FIN}\n  « {e.dire} »")
-        if c.pause:
+        if c.simuler:   # répétition : le temps de parole prévu remplace la touche Entrée
+            time.sleep(max(0.0, e.cible - (time.monotonic() - t0)))
+        elif c.pause:
             input(f"\n  {GRAS}[Entrée] étape suivante{FIN} ")
         chrono.append({"etape": i, "cle": cle, "titre": e.titre, "action_s": round(t_action),
                        "total_s": round(time.monotonic() - t0), "cible_s": e.cible, "erreur": erreur})
@@ -756,9 +762,11 @@ def main() -> int:
     p.add_argument("--etape", type=int, default=1, help="reprendre à l'étape N")
     p.add_argument("--liste", action="store_true", help="affiche le plan sans rien exécuter")
     p.add_argument("--sans-navigateur", action="store_true", help="n'ouvre pas les URL")
-    p.add_argument("--sans-pause", action="store_true", help="enchaîne sans attendre Entrée (répétition)")
+    p.add_argument("--sans-pause", action="store_true", help="enchaîne sans attendre Entrée")
+    p.add_argument("--simuler", action="store_true",
+                   help="répétition chronométrée : attend la durée visée de chaque étape au lieu d'Entrée")
     a = p.parse_args()
-    c = Contexte(a.mode, not a.sans_navigateur, not a.sans_pause)
+    c = Contexte(a.mode, not a.sans_navigateur, not (a.sans_pause or a.simuler), a.simuler)
     if a.preparer:
         return preparer(c)
     ordre = ORDRES[a.mode]

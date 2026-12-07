@@ -314,10 +314,11 @@ def capturer_phase11(repo: str, pr_vuln: int, pr_corr: int) -> None:
         navigateur = pw.chromium.launch()
         onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
         for url, nom in pages:
-            reponse = onglet.goto(url, wait_until="networkidle")
+            # « load » + attente : les pages de checks gardent des connexions ouvertes (pas de networkidle).
+            reponse = onglet.goto(url, wait_until="load", timeout=60000)
             if reponse is None or reponse.status != 200:
                 sys.exit(f"Page inaccessible sans connexion : {url}")
-            onglet.wait_for_timeout(1500)
+            onglet.wait_for_timeout(5000)
             onglet.screenshot(path=str(SORTIE / nom), full_page=nom != "71-github-chaine-main.png")
             print("capture :", SORTIE / nom)
         navigateur.close()
