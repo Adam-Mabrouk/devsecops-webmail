@@ -1,4 +1,6 @@
 # Pipeline de sécurité (phase 6) : secrets, SAST, SCA, scan d'image, puis security gate.
+# Phase 10 bis : job « Tests » (pytest, promtool, amtool, règles Semgrep, test fonctionnel),
+# check obligatoire de main au même titre que la security gate.
 #
 # Les quatre jobs d'analyse tournent en parallèle et ne font JAMAIS échouer la pipeline
 # sur des vulnérabilités (seulement si l'outil lui-même plante) : chacun publie ses
@@ -35,6 +37,8 @@ env:
   GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
   SEMGREP_IMAGE: "semgrep/semgrep:1.188.0@sha256:6b9720fe4840fd9469f9189ce61a8cfa5ff6200c786e7ef5a822c3ec58f880c8"
   TRIVY_IMAGE: "aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36"
+  PROMETHEUS_IMAGE: "prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06"
+  ALERTMANAGER_IMAGE: "prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36"
 
 jobs:
   # ------------------------------------------------------------------ secrets
@@ -98,11 +102,6 @@ jobs:
     steps:
       - name: Récupération du code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Tests des règles personnalisées (security/semgrep/tests)
-        run: |
-          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
-            semgrep scan --test --metrics off --config security/semgrep/regles security/semgrep/tests
 
       - name: Analyse du code du projet (bloquante)
         run: |
@@ -250,6 +249,89 @@ jobs:
           path: /tmp/image.tar
           if-no-files-found: error
           retention-days: 3
+
+  # ------------------------------------------------------------------ tests automatisés
+  # Phase 10 bis : check obligatoire de la protection de main (« Tests »), comme la security gate.
+  # Échec = la pipeline échoue, donc ni DAST, ni publication, ni déploiement.
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Récupération du code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Dépendances des tests
+        run: python -m pip install --disable-pip-version-check -r tests/requirements.txt
+
+      - name: Tests unitaires des scripts (pytest)
+        run: |
+          mkdir -p reports/tests
+          python -m pytest tests --ignore=tests/fonctionnel -q --junitxml=reports/tests/unitaires.xml
+
+      - name: Règles Prometheus (promtool check rules + test rules)
+        run: |
+          promtool() {
+            docker run --rm --entrypoint promtool -v "$PWD/observability/prometheus:/etc/prometheus:ro" "$PROMETHEUS_IMAGE" "$@"
+          }
+          for f in alert experience anomalies; do
+            promtool check rules "/etc/prometheus/$f.rules.yml"
+            promtool test rules "/etc/prometheus/tests/$f.rules.test.yml"
+          done
+
+      - name: Configuration Alertmanager (amtool) et routage
+        run: |
+          am() {
+            docker run --rm --entrypoint amtool -v "$PWD/observability/alertmanager:/etc/alertmanager:ro" "$ALERTMANAGER_IMAGE" "$@"
+          }
+          am check-config /etc/alertmanager/alertmanager.yml
+          routes() { am config routes test --config.file=/etc/alertmanager/alertmanager.yml "$@"; }
+          [ "$(routes alertname=WebmailIndisponible severity=critical)" = "incidents-github,email-alertes" ]
+          [ "$(routes alertname=CpuConteneurEleve severity=warning)" = "email-alertes" ]
+          [ "$(routes alertname=ImapEnEchecRecent severity=info)" = "aucun" ]
+
+      - name: Tests des règles Semgrep personnalisées (security/semgrep/tests)
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$SEMGREP_IMAGE" \
+            semgrep scan --test --metrics off --config security/semgrep/regles security/semgrep/tests
+
+      - name: Déploiement de la pile applicative (test fonctionnel)
+        run: |
+          bash scripts/env_ephemere.sh
+          docker compose -f docker-compose.app.yml up -d --build --wait --wait-timeout 300
+
+      - name: Test fonctionnel du webmail (connexion, envoi, réception, lecture, en-têtes)
+        run: |
+          valeur() { grep "^$1=" .env | cut -d= -f2; }
+          export WEBMAIL_URL=http://localhost:8080
+          WEBMAIL_UTILISATEUR="$(valeur TEST_USER_LOGIN)@$(valeur MAIL_DOMAIN)"
+          WEBMAIL_MOT_DE_PASSE="$(valeur TEST_USER_PASSWORD)"
+          export WEBMAIL_UTILISATEUR WEBMAIL_MOT_DE_PASSE
+          python -m pytest tests/fonctionnel -v --junitxml=reports/tests/fonctionnels.xml
+
+      - name: Résumé (Job Summary)
+        if: ${{ always() }}
+        run: python tests/resume_junit.py reports/tests >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publication des résultats
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resultats-tests
+          path: reports/tests/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Arrêt de la pile
+        if: ${{ always() }}
+        run: docker compose -f docker-compose.app.yml down -v
 
   # ------------------------------------------------------------------ décision
   security-gate:
