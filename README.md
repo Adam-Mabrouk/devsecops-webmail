@@ -110,7 +110,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 
 ## Pipeline de sécurité
 
-`.github/workflows/security.yml` s'exécute à chaque push, à chaque pull request vers `main` et chaque lundi : Gitleaks, Semgrep, Trivy fs et Trivy image en parallèle, puis `security-gate` applique `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement) et écrit un tableau récapitulatif dans le Job Summary. Les risques acceptés sont dans `security/exceptions.yml` (justification, responsable, expiration). `main` est protégée : pull request obligatoire et checks « Security gate » et « Tests » verts exigés, administrateurs compris. Après la gate et la DAST sur `main`, `publication.yml` publie l'image signée sur ghcr.io, que l'agent de déploiement installe.
+`.github/workflows/security.yml` s'exécute à chaque push, à chaque pull request vers `main` et chaque lundi : Gitleaks, Semgrep, Trivy fs et Trivy image en parallèle, puis `security-gate` applique `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement) et écrit un tableau récapitulatif dans le Job Summary. Les risques acceptés sont dans `security/exceptions.yml` (justification, responsable, expiration). `main` est protégée : pull request obligatoire et checks « Security gate (politique de blocage) », « Security gate DAST (ZAP) » (depuis la phase 11) et « Tests » verts exigés, administrateurs compris. Après la gate et la DAST sur `main`, `publication.yml` publie l'image signée sur ghcr.io, que l'agent de déploiement installe.
 
 ```powershell
 gh run list --workflow security.yml          # dernières exécutions
