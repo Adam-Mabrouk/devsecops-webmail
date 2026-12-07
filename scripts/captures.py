@@ -68,6 +68,14 @@ Vérification de l'alerting corrigé (phase 10), profil k6 stresscourt :
   54-k6-jvm-greenmail.png         Rangée « Effet sur la plateforme » : tas Java et ramasse-miettes
   55-mails-alertes-stresscourt.png Boîte alertes@ : alertes reçues, aucune force brute
 
+Scénario de soutenance (phase 11, scripts/demo_soutenance.py) :
+--seulement demo-vuln, pendant que les vulnérabilités de la PR vulnérable sont actives :
+  72-defectdojo-demo-sqli-cle.png  DefectDojo : injection SQL (Semgrep) et clé d'API (Gitleaks)
+  73-dashboard-securite-demo.png   Tableau Sécurité : 2 Critical, alerte VulnerabiliteCritique
+  74-mail-vulnerabilite-demo.png   E-mail « [ALERTE CRITICAL] Nouvelle vulnérabilité critique »
+--seulement demo-k6, après le test de charge de la démonstration (profil charge) :
+  75-dashboard-k6-demo.png, 76-dashboard-infrastructure-demo.png, 77-dashboard-application-demo.png
+
 Prérequis : les piles app et observability sont démarrées, fichier .env présent.
 Utilisation (depuis la racine du dépôt) :
   .venv\\Scripts\\python scripts/captures.py              # génère du trafic puis capture (01 à 07)
@@ -118,6 +126,10 @@ CAPTURES_K6 = ("k6", "alerte-mail", "mail-latence", "optimisation", "page-erreur
 # période choisie (--depuis / --jusqua en ms) qui couvre un déploiement, un retour arrière et
 # une panne (docs/scenarios-demo.md).
 CAPTURES_10BIS = ("livraison", "experience", "anomalies", "mail-runbook")
+# Phase 11 (scénario de soutenance, scripts/demo_soutenance.py) : « demo-vuln » pendant que les
+# vulnérabilités de la PR vulnérable sont actives (après --preparer), « demo-k6 » après le
+# test de charge de la démonstration (profil charge).
+CAPTURES_11 = ("demo-vuln", "demo-k6")
 RESULTATS_K6 = RACINE / "load-tests" / "k6" / "results"
 DEFECTDOJO = "http://127.0.0.1:8081"
 # Requêtes de ZAP, reconnues à leur User-Agent (option -config de deploy-dast.yml).
@@ -430,6 +442,16 @@ def capture_mail_securite(navigateur, env: dict[str, str], motif: str, nom: str)
     ouvrir_mail(page, motif, "Nouvelle vulnérabilité critique")
     capturer(page, nom)
     contexte.close()
+
+
+def capture_defectdojo_demo(page: Page, env: dict[str, str]) -> None:
+    """Phase 11 : vulnérabilités actives, l'injection SQL (Semgrep) et la clé (Gitleaks) en tête."""
+    connexion_defectdojo(page, env)
+    produit = id_produit_defectdojo(page)
+    page.goto(f"{DEFECTDOJO}/product/{produit}/finding/open?o=numerical_severity")
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(1500)
+    capturer(page, "72-defectdojo-demo-sqli-cle.png", pleine_page=False)
 
 
 # ------------------------------------------------------------------ tests de charge (phase 10)
@@ -815,7 +837,8 @@ def main() -> None:
     parser.add_argument("--k6-avant", help="testid du stress « avant » (capture optimisation ; défaut : le plus ancien)")
     args = parser.parse_args()
     cles = args.seulement.split(",") if args.seulement else list(CAPTURES_DEFAUT)
-    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6 + CAPTURES_10BIS)
+    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6
+                                + CAPTURES_10BIS + CAPTURES_11)
     if inconnues:
         parser.error(f"capture inconnue : {', '.join(sorted(inconnues))}")
 
@@ -843,7 +866,7 @@ def main() -> None:
                 capture_rapport_zap(page, RACINE / args.rapport_zap, "29-zap-rapport-apres-corrections.png")
             if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes", "loki-zap", "dashboards-zap",
                 "defectdojo", "correction", "k6", "alerte-mail", "optimisation", "page-erreur", "alerting-apres",
-                "livraison", "experience", "anomalies"} & set(cles):
+                "livraison", "experience", "anomalies", "demo-vuln", "demo-k6"} & set(cles):
                 connexion_grafana(page, env)
             if "loki" in cles:
                 visite_fraiche(navigateur, env)
@@ -900,6 +923,15 @@ def main() -> None:
                 captures_anomalies(page, debut, fin)
             if "mail-runbook" in cles:
                 capture_mail_runbook(navigateur, env)
+            if "demo-vuln" in cles:
+                capture_defectdojo_demo(page, env)
+                capture_tableau_haut(page, "dsw-securite", "73-dashboard-securite-demo.png", 1750)
+                capture_mail_securite(navigateur, env, "[ALERTE CRITICAL]", "74-mail-vulnerabilite-demo.png")
+            if "demo-k6" in cles:
+                charge = derniere_analyse_k6("charge")
+                capture_tableau_k6(page, "dsw-k6", "75-dashboard-k6-demo.png", charge)
+                capture_tableau_k6(page, "dsw-infrastructure", "76-dashboard-infrastructure-demo.png", charge)
+                capture_tableau_k6(page, "dsw-application", "77-dashboard-application-demo.png", charge)
         except PWTimeout as exc:
             page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
             sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")

@@ -84,6 +84,8 @@ SONDES_HTTP = {
 
 # ------------------------------------------------------------------ affichage
 GRAS, VERT, ROUGE, JAUNE, CYAN, FIN = "\033[1m", "\033[32m", "\033[31m", "\033[33m", "\033[36m", "\033[0m"
+if not sys.stdout.isatty():   # sortie redirigée (journal, répétition) : pas de couleurs
+    GRAS = VERT = ROUGE = JAUNE = CYAN = FIN = ""
 
 
 def titre(texte: str) -> None:
