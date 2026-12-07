@@ -34,6 +34,14 @@ Phase 10 bis (option --phase10bis), vraies pages publiques :
   67-github-protection-main.png     Protection de main (reconstitution à partir de l'API : page réservée
                                     au propriétaire), checks obligatoires « Security gate » et « Tests »
 
+Phase 11 (option --phase11 <PR vulnérable> <PR de correction>), vraies pages publiques :
+  68-github-pr-demo-checks.png      PR vulnérable, onglet Checks : Semgrep, Gitleaks et gate en échec
+  69-github-pr-demo-code-scanning.png PR vulnérable : alertes de code scanning sur les deux lignes
+  70-github-pr-correction.png       PR de correction : checks verts, fusionnée
+  71-github-chaine-main.png         Actions : Sécurité → Déploiement et DAST → Publication sur main
+Phase 11, page réservée (--connecte --pr-bloquee <PR vulnérable>, PR encore ouverte) :
+  21-github-pr-fusion-bloquee.png   Bloc de fusion : « Merging is blocked », checks obligatoires
+
 Utilisation (depuis la racine du dépôt, venv des captures, gh authentifié) :
   .venv\Scripts\python scripts/captures_github.py --run-main <id> --run-bloque <id> --pr <numéro>
   (sans option : dernière exécution push de main, dernière exécution en échec, PR liée)
@@ -225,8 +233,11 @@ def connecte(contexte) -> bool:
     return any(c["name"] == "logged_in" and c["value"] == "yes" for c in contexte.cookies("https://github.com"))
 
 
-def capturer_connecte(repo: str, session: Path, runs: dict[str, str | None]) -> None:
+def capturer_connecte(repo: str, session: Path, runs: dict[str, str | None], pr_bloquee: int | None = None) -> None:
     base = f"https://github.com/{repo}"
+    if pr_bloquee:   # phase 11 : seulement le bloc de fusion de la PR bloquée (capture 21)
+        capturer_session(session, [(f"{base}/pull/{pr_bloquee}", "21-github-pr-fusion-bloquee.png", "pr")])
+        return
     regle = gh_json("api", "graphql", "-f", "query={repository(owner:\"%s\",name:\"%s\")"
                     "{branchProtectionRules(first:10){nodes{databaseId pattern}}}}" % tuple(repo.split("/")))
     id_regle = next(n["databaseId"] for n in regle["data"]["repository"]["branchProtectionRules"]["nodes"]
@@ -238,7 +249,10 @@ def capturer_connecte(repo: str, session: Path, runs: dict[str, str | None]) -> 
                      ("dast", "28-github-dast-job-summary.png")):
         if runs.get(cle):
             pages.append((f"{base}/actions/runs/{runs[cle]}", nom, "summary"))
+    capturer_session(session, pages)
 
+
+def capturer_session(session: Path, pages: list[tuple[str, str, str | None]]) -> None:
     with sync_playwright() as pw:
         navigateur = pw.chromium.launch(headless=False)
         contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": 900}, locale="fr-FR",
@@ -262,6 +276,21 @@ def capturer_connecte(repo: str, session: Path, runs: dict[str, str | None]) -> 
                      "Si GitHub demande « Confirm access », confirmez dans la fenêtre…", 10)
             if "/login" in onglet.url:
                 sys.exit(f"Session expirée : relancer pour se reconnecter ({url})")
+            if type_ == "pr":
+                # Bloc de fusion, en bas de la conversation : défiler, puis capturer la fenêtre.
+                for _ in range(6):
+                    onglet.mouse.wheel(0, 4000)
+                    onglet.wait_for_timeout(800)
+                onglet.wait_for_timeout(3000)
+                bloc = onglet.get_by_text("Merging is blocked", exact=False).first
+                if bloc.count():
+                    bloc.scroll_into_view_if_needed()
+                    onglet.mouse.wheel(0, 250)
+                    onglet.wait_for_timeout(1500)
+                    onglet.screenshot(path=str(SORTIE / nom))
+                    print("capture (connecté) :", SORTIE / nom)
+                    continue
+                print("« Merging is blocked » introuvable : page entière")
             if type_ == "summary":
                 # Le Job Summary est chargé à la demande sous le graphe des jobs : défiler jusqu'en bas.
                 for _ in range(6):
@@ -275,6 +304,26 @@ def capturer_connecte(repo: str, session: Path, runs: dict[str, str | None]) -> 
         navigateur.close()
 
 
+def capturer_phase11(repo: str, pr_vuln: int, pr_corr: int) -> None:
+    base = f"https://github.com/{repo}"
+    pages = [(f"{base}/pull/{pr_vuln}/checks", "68-github-pr-demo-checks.png"),
+             (f"{base}/pull/{pr_vuln}", "69-github-pr-demo-code-scanning.png"),
+             (f"{base}/pull/{pr_corr}", "70-github-pr-correction.png"),
+             (f"{base}/actions?query=branch%3Amain", "71-github-chaine-main.png")]
+    with sync_playwright() as pw:
+        navigateur = pw.chromium.launch()
+        onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
+        for url, nom in pages:
+            # « load » + attente : les pages de checks gardent des connexions ouvertes (pas de networkidle).
+            reponse = onglet.goto(url, wait_until="load", timeout=60000)
+            if reponse is None or reponse.status != 200:
+                sys.exit(f"Page inaccessible sans connexion : {url}")
+            onglet.wait_for_timeout(5000)
+            onglet.screenshot(path=str(SORTIE / nom), full_page=nom != "71-github-chaine-main.png")
+            print("capture :", SORTIE / nom)
+        navigateur.close()
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--run-main", help="exécution de security.yml sur main (défaut : dernier push)")
@@ -285,6 +334,9 @@ def main() -> int:
                    help="exécution de publication.yml : captures 56, 57, 64, 65 (et 66 avec --run-tests)")
     p.add_argument("--issue", type=int, help="issue d'incident à capturer (avec --phase10bis)")
     p.add_argument("--run-tests", help="exécution de security.yml avec le job Tests (capture 66)")
+    p.add_argument("--phase11", type=int, nargs=2, metavar=("PR_VULNERABLE", "PR_CORRECTION"),
+                   help="captures 68 à 71 (scénario de soutenance)")
+    p.add_argument("--pr-bloquee", type=int, help="avec --connecte : capture 21 seulement (PR bloquée ouverte)")
     p.add_argument("--connecte", action="store_true",
                    help="pages réservées aux utilisateurs connectés : 30, 22, et 14/19/28 avec --run-main/--run-bloque/--dast")
     p.add_argument("--session", type=Path, default=SESSION_DEFAUT, help="fichier de session (hors du dépôt)")
@@ -296,11 +348,16 @@ def main() -> int:
             sys.exit("Le fichier de session doit être HORS du dépôt")
         SORTIE.mkdir(parents=True, exist_ok=True)
         try:
-            capturer_connecte(repo, a.session, {"main": a.run_main, "bloque": a.run_bloque, "dast": a.dast})
+            capturer_connecte(repo, a.session, {"main": a.run_main, "bloque": a.run_bloque, "dast": a.dast},
+                              a.pr_bloquee)
         finally:
             if a.effacer_session and a.session.exists():
                 a.session.unlink()
                 print("Session supprimée :", a.session)
+        return 0
+    if a.phase11:
+        SORTIE.mkdir(parents=True, exist_ok=True)
+        capturer_phase11(repo, *a.phase11)
         return 0
     if a.phase10bis:
         SORTIE.mkdir(parents=True, exist_ok=True)

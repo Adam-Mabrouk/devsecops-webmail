@@ -10,9 +10,9 @@ Chaque exigence du cahier des charges, avec le fichier qui la réalise ou la pro
 | 🟡 | couvert en partie (le manque est précisé) |
 | ❌ | non couvert |
 
-Les pages GitHub réservées aux utilisateurs connectés (14, 19, 20, 22, 28, 30) sont de vraies captures, prises connecté (`scripts/captures_github.py --connecte`). Seule la 21 (bloc de fusion d'une PR bloquée) reste à prendre, pendant la phase 11.
+Les pages GitHub réservées aux utilisateurs connectés (14, 19, 20, 21, 22, 28, 30) sont de vraies captures, prises connecté (`scripts/captures_github.py --connecte`). La 67 est une reconstitution à partir de l'API.
 
-Mise à jour : phase 10 bis (7 décembre 2026).
+Mise à jour : phase 11 (7 décembre 2026).
 
 ---
 
@@ -27,9 +27,7 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 | 4 | Collecter et analyser les métriques techniques et applicatives | `observability/prometheus/prometheus.yml` : Traefik, cAdvisor, node_exporter, blackbox, JVM GreenMail, Tempo, k6, sécurité ; règles d'enregistrement | 01, 05, 06 | ✅ |
 | 5 | Mesurer l'expérience utilisateur et les performances | Parcours synthétique, Apdex, SLO 99 % et budget d'erreur (`observability/prometheus/experience.rules.yml`) ; tests de charge k6 (`load-tests/k6/scenario.js`, `scripts/test_charge.py`) | 60, 39–42, 46, 47 | ✅ |
 | 6 | Détecter les anomalies et générer des alertes en cas d'incident | Seuils fixes (`alert.rules.yml`) ; référence dynamique et `predict_linear` (`anomalies.rules.yml`) ; Alertmanager → e-mail + issue GitHub (`observability/incidents-github/`) ; runbooks (`docs/runbooks/`) | 08, 09, 11, 61, 62, 63, 64, 65 | ✅ |
-| 7 | Politiques de blocage et de gestion des risques selon la criticité | `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement ; profil DAST plus strict) ; `security/exceptions.yml` (risques acceptés, datés, avec expiration) ; `scripts/security_gate.py` ; protection de `main` (checks « Security gate » et « Tests ») | 16, 17, 19, 21*, 22, 67 | ✅ |
-
-\* À prendre pendant la phase 11 (bloc de fusion d'une PR bloquée).
+| 7 | Politiques de blocage et de gestion des risques selon la criticité | `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement ; profil DAST plus strict) ; `security/exceptions.yml` (risques acceptés, datés, avec expiration) ; `scripts/security_gate.py` ; protection de `main` (checks obligatoires « Security gate », « Security gate DAST (ZAP) » et « Tests ») | 16, 17, 19, 21, 22, 67 | ✅ |
 
 ## 2. Application cible
 
@@ -69,18 +67,26 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 
 | # | Étape | Preuve | Captures | État |
 |---|---|---|---|---|
-| 1 | Introduire volontairement une vulnérabilité dans le code source du webmail | Secret factice dans le dépôt (PR #3, phase 7) ; dépendance vulnérable `pyyaml==5.3.1` (phase 9) ; image volontairement cassée (`deploiement/demo-cassee/`, phase 10 bis). Tous marqués `DEMO VULNERABLE` | 18, 32 | 🟡 |
-| 2 | Effectuer un commit | Branches de démonstration `test-blocage`, `demo/phase9` | 16 | ✅ |
+| 1 | Introduire volontairement une vulnérabilité dans le code source du webmail | **Phase 11** : plugin Roundcube `annuaire_demo` avec injection SQL et clé d'API en dur (`demo/phase11/`, `scripts/demo_plugin.py`, PR #21), exploitation vérifiée. Avant : secret factice (PR #3), dépendance `pyyaml==5.3.1` (phase 9), image cassée (phase 10 bis). Tous marqués `DEMO VULNERABLE` | 18, 32, 68, 69 | ✅ |
+| 2 | Effectuer un commit | Branches `demo-vulnerabilite`, `demo-correction` (phase 11) ; avant : `test-blocage`, `demo/phase9` | 16, 68 | ✅ |
 | 3 | Déclencher automatiquement la pipeline | `on: push` / `pull_request` | 16, 17 | ✅ |
-| 4 | Exécuter l'analyse SAST | Job Semgrep de chaque exécution | 13, 16 | ✅ |
-| 5 | Détecter et classifier la vulnérabilité | Sévérités normalisées (`security_gate.py`) : secret → Critical, CVE → Critical, Semgrep → selon CVSS ; SARIF dans code scanning | 18, 19, 32 | ✅ |
-| 6 | Générer un rapport et appliquer la politique de blocage | Job Summary, artefacts, PR bloquée (check obligatoire rouge) | 16, 17, 19, 21* | ✅ |
-| 7 | Déployer l'application dans un environnement de test | Dans le runner (`deploy-dast.yml`, `scripts/env_ephemere.sh`) ; sur le PC par l'agent (`deploiement/agent.py`) | 27, 58 | ✅ |
+| 4 | Exécuter l'analyse SAST | Job Semgrep de chaque exécution ; phase 11 : règle maison `roundcube-sqli-entree-utilisateur` sur le plugin | 13, 16, 69 | ✅ |
+| 5 | Détecter et classifier la vulnérabilité | Sévérités normalisées (`security_gate.py`) : secret → Critical, CVE → Critical, Semgrep → selon CVSS ; mêmes sévérités dans DefectDojo depuis la phase 11 ; SARIF dans code scanning | 18, 19, 32, 72 | ✅ |
+| 6 | Générer un rapport et appliquer la politique de blocage | Job Summary, artefacts, PR bloquée (check obligatoire rouge, fusion `BLOCKED`) | 16, 17, 19, 21, 68 | ✅ |
+| 7 | Déployer l'application dans un environnement de test | Dans le runner (`deploy-dast.yml`, `scripts/env_ephemere.sh`) ; sur le PC par l'agent (`deploiement/agent.py`) ; phase 11 : correction déployée par l'agent (sondes 6/6) | 27, 58, 71 | ✅ |
 | 8 | Scan DAST avec OWASP ZAP | `deploy-dast.yml` | 23, 27–29 | ✅ |
-| 9 | Déployer le webmail et générer une charge (k6) | `scripts/test_charge.py` (smoke, charge, stress, pic, stresscourt) ; smoke k6 en CI | 37, 38, 50 | ✅ |
-| 10 | Observer CPU, RAM et temps de réponse dans Grafana | Tableaux Tests de charge, Application, Infrastructure pendant les tests | 39–42, 46, 47, 53, 54 | ✅ |
+| 9 | Déployer le webmail et générer une charge (k6) | `scripts/test_charge.py` (smoke, charge, stress, pic, stresscourt) ; smoke k6 en CI ; k6 « charge » pendant la démonstration | 37, 38, 50, 75 | ✅ |
+| 10 | Observer CPU, RAM et temps de réponse dans Grafana | Tableaux Tests de charge, Application, Infrastructure pendant les tests | 39–42, 46, 47, 53, 54, 75–77 | ✅ |
 
-**Étape 1 (🟡).** Les démonstrations portent sur un **secret** (Gitleaks) et une **dépendance** (Trivy), pas sur une faille dans le **code PHP** du webmail détectée par SAST. Les règles Semgrep maison sont testées sur un fichier PHP vulnérable (`security/semgrep/tests/roundcube-php.php`, job Tests), mais le parcours complet avec un plugin Roundcube vulnérable (injection SQL ou XSS), de la détection Semgrep à la correction, est l'objet de la **phase 11**. Ce parcours, de bout en bout et en une seule séquence, n'est pas encore réalisé.
+**Parcours de bout en bout (phase 11).** Les 10 étapes ont été jouées en une seule séquence
+le 7 décembre 2026 avec `scripts/demo_soutenance.py`, en 15 min 01 s :
+
+- détection par Semgrep (injection SQL) et par Gitleaks (clé) ;
+- blocage de la PR #21 ;
+- correction (PR #22), chaîne de `main`, ZAP, déploiement par l'agent ;
+- k6, Grafana, alerte e-mail, DefectDojo.
+
+Voir `docs/rapport.md`, phase 11, et `docs/scenarios-demo.md`.
 
 ## 6. Livrables : les 8 livrables
 
@@ -93,10 +99,10 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 | 5 | Tableaux de bord de sécurité, disponibilité et performances | `observability/grafana/dashboards/*.json` (générés), captures 05–07, 39, 60 | ✅ |
 | 6 | Règles de déclenchement et démonstration des notifications | `observability/prometheus/*.rules.yml` (+ tests), `observability/alertmanager/`, `docs/runbooks/` ; e-mails (11, 12, 34, 36, 45, 49, 55, 63) ; issues GitHub (64, 65) | ✅ |
 | 7 | Documentation de l'architecture, des choix, des configurations et des résultats | `docs/architecture.md`, `docs/configurations.md`, `docs/resultats.md`, `docs/rapport.md`, `docs/scenarios-demo.md`, `README.md` | 🟡 |
-| 8 | Présentation pratique des scénarios de validation | `docs/scenarios-demo.md` (commandes de chaque démonstration) | 🟡 |
+| 8 | Présentation pratique des scénarios de validation | `docs/scenarios-demo.md` (déroulé de soutenance en 15 min, checklists, plan B), `scripts/demo_soutenance.py`, `scripts/remise_a_zero_demo.py` ; répétition chronométrée | 🟡 |
 
 - **Livrable 7 (🟡).** La documentation est tenue à jour phase par phase. La relecture d'ensemble et la mise en forme finale sont l'objet de la **phase 12**.
-- **Livrable 8 (🟡).** Les démonstrations sont écrites et rejouables. La présentation elle-même (support et démonstration en direct) reste à préparer : elle ne peut pas être produite dans le dépôt.
+- **Livrable 8 (🟡).** La démonstration en direct est prête, guidée et répétée (15 min). Reste le support de présentation (diapositives), hors dépôt.
 
 ---
 
@@ -104,9 +110,9 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 
 | Sujet | Constat | Suite proposée |
 |---|---|---|
-| Scénario de bout en bout avec une faille de **code** PHP (étape 1) | Démonstrations faites avec un secret et une dépendance ; Semgrep testé sur un fichier PHP de test seulement | Phase 11 : plugin Roundcube vulnérable, commit → Semgrep → blocage → correction → déploiement → ZAP → k6 → Grafana |
 | Présentation (livrable 8) | Hors dépôt | Support à préparer à partir de `docs/rapport.md` |
-| Capture 21 | Bloc de fusion d'une PR bloquée (page réservée aux utilisateurs connectés) | À prendre pendant la phase 11 avec `captures_github.py --connecte` |
+| Mémoire de l'hôte | Pendant la répétition, l'hôte Windows était à 86 % de RAM avec les 4 piles et un k6 (la VM Docker n'en utilisait que 24 %) | Fermer les autres applications avant la soutenance (checklist de `scenarios-demo.md`) |
+| Dépendance au réseau | Coupure DNS de ~10 min vers ghcr.io pendant la répétition : le déploiement a attendu | L'agent réessaie seul ; plan B avec les captures de la répétition |
 | SLO 99 % sur 30 jours | Le parcours synthétique ne tourne que depuis la phase 10 bis : le SLI « 30 jours » couvre quelques heures, dont les pannes provoquées pour les démonstrations (budget négatif, capture 60) | Valeur significative après plusieurs jours de fonctionnement ; remise à zéro possible en supprimant les séries `k6_synthetique_*` |
 | Référence « même heure » | `offset 1d` et `offset 1w` : la comparaison n'a de sens qu'après 1 jour (puis 1 semaine) d'historique | Rien à faire : la règle se complète d'elle-même |
 | Canal d'alerte | Les e-mails passent par le serveur mail surveillé (GreenMail) ; l'issue GitHub est désormais le second canal, mais elle ne couvre que les alertes critical | Webhook Discord/Slack en option |

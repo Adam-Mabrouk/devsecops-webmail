@@ -173,7 +173,7 @@ services:
     build:
       context: .
       dockerfile: security/defectdojo-sync/Dockerfile
-    image: webmail-devsecops/defectdojo-sync:1.0.0
+    image: webmail-devsecops/defectdojo-sync:1.1.0
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     cap_drop: [ALL]

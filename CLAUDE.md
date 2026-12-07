@@ -100,7 +100,7 @@ Toutes les explications, commentaires et la documentation sont rédigés **en fr
 - Métriques de sécurité attendues par le dashboard Sécurité (phases 6 à 9) : `security_findings{severity,tool}`, `security_pipeline_status{workflow}`, `security_pipeline_last_run_timestamp_seconds{workflow}`.
 
 ## GitHub
-- Dépôt **public** `Adam-Mabrouk/devsecops-webmail` (depuis la phase 7), branche principale `main` **protégée** : toute modification passe par une pull request dont le check « Security gate (politique de blocage) » doit être vert (administrateurs compris). Travailler sur une branche, ouvrir une PR, fusionner quand le check est vert.
+- Dépôt **public** `Adam-Mabrouk/devsecops-webmail` (depuis la phase 7), branche principale `main` **protégée** : toute modification passe par une pull request dont les checks « Security gate (politique de blocage) », « Security gate DAST (ZAP) » et « Tests » doivent être verts (administrateurs compris). Travailler sur une branche, ouvrir une PR, fusionner quand le check est vert.
 - Utiliser **GitHub CLI (`gh`)** pour tout ce qui touche à GitHub :
   - pousser et créer les branches distantes (`git push` via l'authentification de `gh`) ;
   - suivre les pipelines : `gh run list`, `gh run watch` ;

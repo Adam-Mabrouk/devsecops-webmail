@@ -242,6 +242,56 @@ def execution(gh: GitHub, depot: str, identifiant: str) -> dict:
 
 
 # ------------------------------------------------------------------ import
+# Sévérités alignées sur la security gate (phase 11) : sans cela, DefectDojo classe tout résultat
+# Semgrep « ERROR » en High et tout secret Gitleaks en High, alors que la gate (policy.yml) compte
+# une injection SQL de score CVSS 9.0 et un secret comme Critical. Une seule échelle pour toute la
+# plateforme : la gate, DefectDojo, Grafana et l'alerte VulnerabiliteCritique disent la même chose.
+def severite_cvss(score) -> str | None:
+    """Même barème que scripts/security_gate.py (métadonnée Semgrep security-severity)."""
+    try:
+        s = float(score)
+    except (TypeError, ValueError):
+        return None
+    return "CRITICAL" if s >= 9 else "HIGH" if s >= 7 else "MEDIUM" if s >= 4 else "LOW"
+
+
+def semgrep_aligne(fichier: Path) -> Path:
+    """Copie du rapport Semgrep dont extra.severity suit le score CVSS (lu par l'analyseur DefectDojo)."""
+    donnees = json.loads(fichier.read_text(encoding="utf-8"))
+    for r in donnees.get("results", []):
+        extra = r.setdefault("extra", {})
+        sev = severite_cvss((extra.get("metadata") or {}).get("security-severity"))
+        if sev:
+            extra["severity"] = sev
+    copie = fichier.with_name(fichier.stem + ".defectdojo.json")
+    copie.write_text(json.dumps(donnees), encoding="utf-8")
+    return copie
+
+
+def semgrep_severites(dd: DefectDojo, test_id, rapport: Path) -> int:
+    """Le réimport ne change pas la sévérité d'un résultat déjà connu : on la corrige ici."""
+    attendu = {(r["check_id"], r["path"], r["start"]["line"]): r["extra"]["severity"].capitalize()
+               for r in json.loads(rapport.read_text(encoding="utf-8")).get("results", [])
+               if r.get("extra", {}).get("severity", "").upper() in ("CRITICAL", "HIGH", "MEDIUM", "LOW")}
+    n = 0
+    for f in dd.tous("findings/", {"test": test_id, "active": "true"}):
+        sev = attendu.get((f.get("title"), f.get("file_path"), f.get("line")))
+        if sev and f.get("severity") != sev:
+            dd.appel("PATCH", f"findings/{f['id']}/", {"severity": sev})
+            n += 1
+    return n
+
+
+def gitleaks_critique(dd: DefectDojo, test_id) -> int:
+    """Secrets du test passés en Critical (policy.yml : gitleaks, severite: critical)."""
+    n = 0
+    for f in dd.tous("findings/", {"test": test_id, "active": "true"}):
+        if f.get("severity") != "Critical":
+            dd.appel("PATCH", f"findings/{f['id']}/", {"severity": "Critical"})
+            n += 1
+    return n
+
+
 def importer(dd: DefectDojo, depot: str, workflow: str, run: dict, dossier: Path, branche: str) -> list[str]:
     engagement, tests = PIPELINES[workflow]
     lignes = []
@@ -262,7 +312,16 @@ def importer(dd: DefectDojo, depot: str, workflow: str, run: dict, dossier: Path
             "build_id": str(run["databaseId"]),
             "source_code_management_uri": f"https://github.com/{depot}/commit/{run['headSha']}",
         }
-        r = dd.appel("POST", "reimport-scan/", multipart=(champs, {"file": fichier}))
+        envoi = semgrep_aligne(fichier) if type_analyse == "Semgrep JSON Report" else fichier
+        r = dd.appel("POST", "reimport-scan/", multipart=(champs, {"file": envoi}))
+        test_id = r.get("test_id", r.get("test"))
+        corriges = 0
+        if test_id and type_analyse == "Gitleaks Scan":
+            corriges = gitleaks_critique(dd, test_id)
+        elif test_id and type_analyse == "Semgrep JSON Report":
+            corriges = semgrep_severites(dd, test_id, envoi)
+        if corriges:
+            lignes.append(f"  {titre:12} : sévérité de {corriges} résultat(s) alignée sur la politique de blocage")
         stats = (r.get("statistics") or {}).get("delta") or {}
         def compte(cle: str) -> int:   # delta[cle][sévérité] = {"active": n, "verified": n, ..., "total": n}
             par_sev = stats.get(cle) or {}
