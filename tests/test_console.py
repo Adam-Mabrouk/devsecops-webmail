@@ -1,8 +1,7 @@
 """Tests de la console DevSecOps (phase 13) : les protections de la console elle-même.
 
-Flask n'est pas une dépendance du job « Tests » de la CI (tests/requirements.txt n'est pas
-modifié en phase 13) : ces tests s'exécutent en local, dans le .venv où la console tourne
-(pip install -r console/requirements.txt), et sont ignorés en CI.
+Flask est épinglé dans tests/requirements.txt (même version que console/requirements.txt) :
+ces tests tournent aussi dans le job « Tests » de la CI.
 """
 from __future__ import annotations
 
@@ -11,9 +10,7 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("flask")
-
-import console  # noqa: E402  (scripts/ est dans sys.path : tests/conftest.py)
+import console  # scripts/ est dans sys.path : tests/conftest.py
 
 PORT = 8765
 

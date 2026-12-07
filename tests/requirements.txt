@@ -1,3 +1,5 @@
 # Dépendances des tests (job « Tests » de .github/workflows/security.yml), versions épinglées.
 pytest==9.2.0
 pyyaml==6.0.3
+# Console DevSecOps (tests/test_console.py) : même version que console/requirements.txt
+flask==3.1.3
