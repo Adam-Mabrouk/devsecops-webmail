@@ -1,0 +1,162 @@
+/* Console DevSecOps (phase 13) : thème sombre lisible au vidéoprojecteur.
+   Texte de 20 px minimum, chiffres clés en grand, sévérités toujours écrites en toutes lettres. */
+:root {
+  --fond: #0b1017; --carte: #121a24; --carte2: #18222f; --bord: #2a3747; --texte: #eef3f8;
+  --doux: #a9b8c8; --accent: #4dabf7; --vert: #51cf66; --rouge: #ff6b6b; --orange: #ffa94d;
+  --jaune: #ffd43b; --bleu: #74c0fc; --gris: #868e96;
+}
+* { box-sizing: border-box; }
+html { font-size: 20px; }
+body { margin: 0; background: var(--fond); color: var(--texte); font: 1rem/1.45 "Segoe UI", system-ui, sans-serif; }
+a { color: var(--accent); }
+code { font-family: Consolas, "Cascadia Mono", monospace; font-size: .95em; background: #0005; padding: 0 .25em; border-radius: 4px; }
+h1, h2, h3 { margin: 0; }
+button {
+  font: inherit; font-weight: 600; color: #08121c; background: var(--accent); border: 0; border-radius: 10px;
+  padding: .45rem 1rem; cursor: pointer; min-height: 2.3rem;
+}
+button:hover { filter: brightness(1.12); }
+button:disabled { opacity: .55; cursor: progress; }
+button.secondaire { background: var(--carte2); color: var(--texte); border: 1px solid var(--bord); }
+button.danger { background: var(--rouge); }
+button.petit { padding: .2rem .7rem; min-height: 1.9rem; }
+
+/* ---------------------------------------------------------------- bandeau */
+.bandeau {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap;
+  padding: .7rem 1.4rem; background: #0e151f; border-bottom: 1px solid var(--bord);
+}
+.marque { display: flex; align-items: center; gap: .8rem; }
+.logo { font-size: 2rem; color: var(--accent); }
+.marque h1 { font-size: 1.35rem; }
+.sous-titre { margin: 0; color: var(--doux); font-size: 1rem; }
+.onglets { display: flex; gap: .4rem; margin-left: auto; }
+.onglet { background: transparent; color: var(--doux); border: 1px solid transparent; }
+.onglet.actif { color: var(--texte); border-color: var(--accent); background: #4dabf722; }
+.chrono { display: flex; align-items: center; gap: .5rem; }
+#chrono-valeur { font-size: 1.8rem; font-weight: 700; font-variant-numeric: tabular-nums; min-width: 4.2ch; text-align: right; }
+#chrono-valeur.alerte { color: var(--orange); }
+#chrono-valeur.fini { color: var(--rouge); }
+
+/* ---------------------------------------------------------------- navigation des étapes */
+.onglet-contenu { padding: 1rem 1.4rem 5rem; }
+.cache { display: none; }
+.etapes { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.etapes button { background: var(--carte); color: var(--doux); border: 1px solid var(--bord); font-weight: 500; }
+.etapes button b { color: var(--accent); margin-right: .3rem; }
+.etapes button.actif { color: var(--texte); border-color: var(--accent); background: #4dabf722; }
+.navigation {
+  position: fixed; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; align-items: center; gap: 1.5rem;
+  padding: .5rem; background: #0e151fee; border-top: 1px solid var(--bord);
+}
+#position { color: var(--doux); min-width: 9ch; text-align: center; }
+
+/* ---------------------------------------------------------------- cartes */
+.carte { display: none; background: var(--carte); border: 1px solid var(--bord); border-radius: 16px; padding: 1.1rem 1.3rem; }
+.carte.visible { display: block; }
+.carte > header { display: flex; align-items: center; gap: .9rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.carte > header h2 { font-size: 1.45rem; flex: 1; min-width: 18rem; }
+.num {
+  display: inline-grid; place-items: center; width: 2.4rem; height: 2.4rem; border-radius: 50%;
+  background: var(--accent); color: #08121c; font-weight: 800; font-size: 1.2rem;
+}
+.actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+.corps { display: grid; grid-template-columns: minmax(0, 1fr) 24rem; gap: 1.2rem; align-items: start; }
+@media (max-width: 1300px) { .corps { grid-template-columns: 1fr; } }
+.resultat { min-height: 8rem; }
+
+/* encadré « Comment c'est construit » */
+.construit { background: var(--carte2); border: 1px solid var(--bord); border-left: 4px solid var(--accent); border-radius: 12px; padding: .8rem 1rem; }
+.construit h3 { font-size: 1.05rem; color: var(--accent); margin-bottom: .4rem; text-transform: uppercase; letter-spacing: .04em; }
+.construit ul, .construit ol { margin: .2rem 0 .6rem; padding-left: 1.1rem; }
+.construit p { margin: .4rem 0 0; color: var(--doux); }
+.etiquettes { display: flex; flex-wrap: wrap; gap: .3rem; margin-bottom: .5rem; }
+.etiquette { background: #4dabf722; border: 1px solid #4dabf766; border-radius: 999px; padding: 0 .6rem; }
+
+/* journal en direct */
+.journal { margin-top: 1rem; }
+.journal summary { cursor: pointer; color: var(--doux); }
+.journal pre {
+  margin: .4rem 0 0; max-height: 14rem; overflow: auto; background: #05080c; border: 1px solid var(--bord);
+  border-radius: 10px; padding: .6rem .8rem; font: 20px/1.35 Consolas, "Cascadia Mono", monospace; color: #cfe3f5; white-space: pre-wrap;
+}
+
+/* ---------------------------------------------------------------- chiffres clés */
+.chiffres { display: flex; gap: .8rem; flex-wrap: wrap; margin-bottom: 1rem; }
+.chiffre { background: var(--carte2); border: 1px solid var(--bord); border-radius: 14px; padding: .55rem 1rem; min-width: 10rem; }
+.chiffre .valeur { font-size: 2.8rem; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.chiffre .libelle { color: var(--doux); }
+.chiffre.ok .valeur { color: var(--vert); }
+.chiffre.ko .valeur { color: var(--rouge); }
+.chiffre.attention .valeur { color: var(--orange); }
+
+/* décision de la gate */
+.decision { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; border-radius: 14px; padding: .7rem 1rem; margin-bottom: 1rem; border: 2px solid; }
+.decision .mot { font-size: 2.6rem; font-weight: 900; letter-spacing: .03em; }
+.decision.bloque { border-color: var(--rouge); background: #ff6b6b1a; color: var(--rouge); }
+.decision.autorise { border-color: var(--vert); background: #51cf661a; color: var(--vert); }
+.decision ul { margin: 0; padding-left: 1.2rem; color: var(--texte); }
+
+/* sévérités : couleur + mot, toujours */
+.sev { display: inline-block; font-weight: 800; border-radius: 6px; padding: 0 .45rem; border: 2px solid; white-space: nowrap; }
+.sev-CRITICAL { color: #ff8787; border-color: #ff6b6b; background: #ff6b6b22; }
+.sev-HIGH { color: var(--orange); border-color: var(--orange); background: #ffa94d22; }
+.sev-MEDIUM { color: var(--jaune); border-color: var(--jaune); background: #ffd43b1a; }
+.sev-LOW, .sev-INFO, .sev-INFORMATIONAL { color: var(--bleu); border-color: var(--bleu); background: #74c0fc1a; }
+.sev-WARNING { color: var(--orange); border-color: var(--orange); }
+.sev-UNKNOWN { color: var(--gris); border-color: var(--gris); }
+
+/* états */
+.pastille { display: inline-block; border-radius: 999px; padding: 0 .6rem; font-weight: 700; border: 2px solid; white-space: nowrap; }
+.pastille.ok { color: var(--vert); border-color: var(--vert); }
+.pastille.ko { color: var(--rouge); border-color: var(--rouge); }
+.pastille.attente { color: var(--jaune); border-color: var(--jaune); }
+.pastille.inconnu { color: var(--gris); border-color: var(--gris); }
+.horodatage { display: inline-block; border-radius: 8px; padding: .05rem .6rem; font-weight: 700; margin-bottom: .6rem; }
+.horodatage.prepare { background: #ffd43b22; color: var(--jaune); border: 1px solid var(--jaune); }
+.horodatage.direct { background: #51cf6622; color: var(--vert); border: 1px solid var(--vert); }
+
+/* tableaux */
+table.donnees { width: 100%; border-collapse: collapse; margin: .3rem 0 .8rem; }
+table.donnees th, table.donnees td { text-align: left; padding: .35rem .55rem; border-bottom: 1px solid var(--bord); vertical-align: top; }
+table.donnees th { color: var(--doux); font-weight: 600; }
+td.fichier { font-family: Consolas, monospace; word-break: break-all; }
+.vide { color: var(--doux); font-style: italic; }
+.liens { display: flex; gap: .8rem; flex-wrap: wrap; margin: .5rem 0; }
+.liens a { background: var(--carte2); border: 1px solid var(--bord); border-radius: 10px; padding: .25rem .8rem; text-decoration: none; }
+.deux-colonnes { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+@media (max-width: 1300px) { .deux-colonnes { grid-template-columns: 1fr; } }
+.bloc-titre { font-size: 1.1rem; color: var(--doux); margin: .4rem 0; text-transform: uppercase; letter-spacing: .04em; }
+
+/* ---------------------------------------------------------------- architecture */
+.schema { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1.6rem; margin-bottom: 1rem; position: relative; }
+@media (max-width: 1300px) { .schema { grid-template-columns: repeat(2, 1fr); } }
+.bloc { background: var(--carte2); border: 2px solid var(--bord); border-radius: 14px; padding: .7rem .8rem; position: relative; }
+.bloc h3 { font-size: 1.1rem; margin-bottom: .4rem; }
+.bloc .role { color: var(--doux); margin: 0 0 .5rem; }
+.bloc.ok { border-color: #51cf6688; }
+.bloc.ko { border-color: var(--rouge); }
+.bloc:not(:last-child)::after {
+  content: "→"; position: absolute; right: -1.35rem; top: 40%; color: var(--accent); font-size: 1.5rem; font-weight: 900;
+}
+.service { display: flex; justify-content: space-between; gap: .4rem; align-items: center; padding: .15rem 0; }
+.fleches { color: var(--doux); margin: 0 0 .8rem; }
+
+/* ---------------------------------------------------------------- préparation et sécurité */
+.checklist { list-style: none; padding: 0; margin: 0; }
+.checklist li { display: grid; grid-template-columns: 3.4rem 1fr; gap: .6rem; padding: .55rem 0; border-bottom: 1px solid var(--bord); }
+.checklist .coche { font-size: 2rem; line-height: 1; }
+.checklist .coche.ok { color: var(--vert); }
+.checklist .coche.ko { color: var(--rouge); }
+.checklist .detail { color: var(--doux); }
+.grille-securite { display: grid; grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr)); gap: 1rem; }
+.mesure { background: var(--carte2); border: 1px solid var(--bord); border-left: 4px solid var(--vert); border-radius: 12px; padding: .8rem 1rem; }
+.mesure h3 { font-size: 1.15rem; margin-bottom: .3rem; }
+.mesure p { margin: 0; color: var(--doux); }
+.liste { padding-left: 1.2rem; }
+.message { border-radius: 10px; padding: .4rem .8rem; margin: .4rem 0; background: #ffd43b1a; border: 1px solid var(--jaune); color: var(--jaune); }
+.liste-colonnes { columns: 2; }
+pre.extrait { white-space: pre-wrap; word-break: break-all; background: #05080c; border: 1px solid var(--bord);
+  border-radius: 10px; padding: .6rem .8rem; font: 20px/1.35 Consolas, "Cascadia Mono", monospace; color: #cfe3f5; }
+.etiquette.obligatoire { margin-left: .5rem; color: var(--jaune); border-color: var(--jaune); background: #ffd43b14; }
+table.donnees td:last-child { white-space: nowrap; }

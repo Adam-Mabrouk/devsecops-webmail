@@ -668,3 +668,20 @@ Répétition en mode rapide (`scripts/demo_soutenance.py --simuler`) : **15 min 
 ![Page du rapport PDF](captures/78-rapport-pdf.png)
 
 ![Rapport Word ouvert dans Word](captures/79-rapport-docx-word.png)
+
+## Phase 13 — Console DevSecOps
+
+| Mesure | Résultat |
+|---|---|
+| Analyse en direct, version vulnérable (Gitleaks + Semgrep + Trivy fs en parallèle) | 8,0 s ; BLOQUÉ, 2 CRITICAL (CWE-798, CWE-89) |
+| Analyse en direct, version corrigée | 7,4 s ; AUTORISÉ ; 2 résultats clôturés dans DefectDojo |
+| Délai analyse → Prometheus (exporter) | ≤ 60 s ; `VulnerabiliteCritique` puis e-mail dans la minute |
+| Première analyse Trivy (sans cache) | 70,6 s (2,7 s avec le volume de cache) |
+| k6 depuis la console (20 VU, 30 s) | 550 requêtes, p95 442 ms, 0 % d'erreurs, CPU Roundcube max 22 % |
+| ZAP baseline local depuis la console | 57 s, 0 High, 3 Medium (CSP, acceptées), 19 requêtes vues dans Loki |
+| Semgrep / Gitleaks / Trivy fs sur la console | 0 / 0 / 0 |
+| Tests `tests/test_console.py` | 12 réussis |
+
+![Console, analyse bloquée](captures/81-console-analyse-bloquee.png)
+
+![Console, sécurité observée](captures/87-console-securite-observee.png)
