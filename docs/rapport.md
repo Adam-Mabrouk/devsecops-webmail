@@ -1376,6 +1376,7 @@ temps de parole prévu) : **15 min 01 s** (`docs/chrono-repetition-20261207.md`)
 | Agent de déploiement | Signature valide, déploiement, sondes 6/6, « santé OK » à 12:08 (18 min après la fusion, dont ~10 min de coupure DNS vers ghcr.io ; ~10 min sans elle) |
 | k6 « charge » pendant la démonstration | 20 VU, p95 399 ms, p99 616 ms, 0 % d'erreurs, seuils respectés |
 | Retour à la normale | `defectdojo-sync` importe la chaîne de `main` : 2 vulnérabilités clôturées, alerte résolue |
+| Remise à zéro (`remise_a_zero_demo.py`) | PR #23 (retrait du plugin) : 3 checks verts en 4 min 34 s, fusionnée ; branches supprimées, DefectDojo à l'état de `main`, boîte `alertes@` vide, tout UP |
 | Ressources (28 conteneurs) | VM Docker : 3,6 Gio sur 15,5 Gio (24 %), CPU max 61 % des 8 cœurs ; **hôte Windows à 86 % de RAM** |
 
 **Incident réel pendant la répétition.** De 11:56 à 12:05, l'agent ne résolvait plus le nom de
