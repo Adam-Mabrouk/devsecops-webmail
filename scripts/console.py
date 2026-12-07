@@ -1002,7 +1002,7 @@ def etat_observee() -> dict:
     if code == 200:
         for a in json.loads(corps):
             l = a.get("labels", {})
-            alertes.append({"nom": l.get("alertname"), "severite": (l.get("severity") or "").upper(),
+            alertes.append({"nom": l.get("alertname") + (f" ({l['tool']})" if l.get("tool") else ""), "severite": (l.get("severity") or "").upper(),
                             "debut": a.get("startsAt"), "resume": masquer((a.get("annotations") or {}).get("summary", ""))})
     ordre = {"CRITICAL": 0, "WARNING": 1, "INFO": 2}
     alertes.sort(key=lambda a: ordre.get(a["severite"], 9))

@@ -154,6 +154,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --network host --shm-size=2g -e ZAP_COOKIE \
 | [docs/rapport.md](docs/rapport.md) ([Word](docs/rapport.docx), [PDF](docs/rapport.pdf)) | Rapport de projet consolidé |
 | [docs/guide-soutenance.md](docs/guide-soutenance.md) | Composants expliqués simplement, glossaire, questions du jury |
 | [docs/scenarios-demo.md](docs/scenarios-demo.md) | Démonstration de soutenance (15 min), plan B, remise à zéro |
+| [docs/console.md](docs/console.md) | Console DevSecOps de soutenance (`python scripts/console.py`) : 7 étapes, préparation, sécurité |
 | [docs/conformite.md](docs/conformite.md) | Conformité au cahier des charges, exigence par exigence |
 | [docs/architecture.md](docs/architecture.md), [docs/configurations.md](docs/configurations.md), [docs/resultats.md](docs/resultats.md) | Choix techniques, fichiers de configuration, mesures brutes |
 

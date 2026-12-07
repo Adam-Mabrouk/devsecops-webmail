@@ -45,6 +45,7 @@ Dépôt : [github.com/Adam-Mabrouk/devsecops-webmail](https://github.com/Adam-Ma
   - [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges)
   - [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout)
   - [4.13 Phase 12 — Documentation finale](#413-phase-12--documentation-finale)
+  - [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance)
 - [5. Résultats chiffrés](#5-résultats-chiffrés)
   - [5.1 Réduction des vulnérabilités](#51-réduction-des-vulnérabilités)
   - [5.2 Tests de charge : avant et après les corrections](#52-tests-de-charge--avant-et-après-les-corrections)
@@ -91,7 +92,7 @@ Cette question en contient plusieurs :
 
 ### 1.3 Démarche
 
-Le projet a été mené en 12 phases successives (plus une phase 10 bis de mise en conformité), chacune validée avant de passer à la suivante, avec ses tests, ses captures et sa mise à jour de ce rapport. Tout tourne en local avec Docker Compose sur un poste Windows, et le code est hébergé sur GitHub, dont la branche `main` est protégée.
+Le projet a été mené en 12 phases successives (plus une phase 10 bis de mise en conformité, et une phase 13 qui ajoute la console de soutenance), chacune validée avant de passer à la suivante, avec ses tests, ses captures et sa mise à jour de ce rapport. Tout tourne en local avec Docker Compose sur un poste Windows, et le code est hébergé sur GitHub, dont la branche `main` est protégée.
 
 ## 2. Objectifs
 
@@ -1715,6 +1716,89 @@ Vérification : nombre d'images intégrées dans chaque fichier, puis ouverture 
 | Le schéma complet (35 composants) devenait illisible une fois réduit à une page A4, vertical comme horizontal | Vue d'ensemble compacte en cinq blocs (§ 3.1), suivie du schéma complet sur sa propre page, à agrandir dans le PDF |
 | Les deux premières sous-parties « Captures » et « Difficultés » de la phase 10 étaient placées entre les points 7 et 8 | Numérotées 4.10.8 et 4.10.9 et précisées « (première campagne) » |
 
+### 4.14 Phase 13 — Console DevSecOps de soutenance
+
+**Objectif.** La soutenance dure 5 minutes : une démonstration technique pilotée depuis une seule page, à côté du jury. La console DevSecOps (`scripts/console.py`) déroule le projet en 7 étapes. Chaque étape a un bouton d'action, son résultat en direct, ses chiffres clés et un encadré « Comment c'est construit » (outil et version, fichier de configuration avec lien GitHub, deux lignes d'explication). Règle de la phase : **n'ajouter que des fichiers**. Aucun fichier existant de la démonstration, de la pipeline ou des scripts n'est modifié, et la console appelle les outils existants. Guide d'utilisation : [console.md](console.md).
+
+#### 4.14.1 Étape 0 : jeton GitHub pour l'exporter de sécurité (PR séparée)
+
+L'exporter interrogeait l'API GitHub sans jeton : 60 requêtes par heure et par IP, partagées avec `gh`, les scripts et le navigateur de l'hôte. Quand ce quota s'épuisait, `SourceSecuriteInjoignable` (source `github`) se déclenchait, comme le 7 décembre à 14:31 UTC. L'exporter reçoit maintenant le `GITHUB_TOKEN` de `.env`, déjà limité à ce dépôt (variable facultative, image 1.1.0). Vérifié : le journal indique « API GitHub authentifiée », le quota passe à 5 000 requêtes par heure, `security_exporter_source_up{source="github"}` vaut 1 et la règle est `inactive`.
+
+#### 4.14.2 Les 7 étapes
+
+| Étape | Action | En direct | Préparé à l'avance |
+|---|---|---|---|
+| 1. Architecture | Sonder | 5 blocs, état de 9 services (API de santé ou cible Prometheus `up`), cibles Prometheus, statut des pipelines de `main` | — |
+| 2. Analyses | Version vulnérable / corrigée | Gitleaks, Semgrep et Trivy fs en parallèle sur le plugin `annuaire_demo` (≈ 8 s), décision de la vraie gate, import DefectDojo, mise à jour de Prometheus et Grafana | — |
+| 3. Pipeline | `gh workflow run security.yml` | État et durée des jobs, checks obligatoires signalés | PR vulnérable (rouge, fusion bloquée) et PR corrigée (verte, fusionnée) |
+| 4. DAST | ZAP baseline local (≈ 1 min) | Alertes par risque, décision de la gate DAST, requêtes de l'attaque vues dans Loki | Rapport ZAP du dernier DAST de `main` (artefact GitHub) |
+| 5. Déploiement | Actualiser | SHA en production, signature cosign, sondes 6/6, durée push → production, durée de chaque workflow | — |
+| 6. Charge | k6 (30 s, 20 VU) | p95, erreurs, CPU de Roundcube et RAM de la VM toutes les 3 s, lien Grafana sur la période exacte | — |
+| 7. Sécurité observée | Actualiser | Vulnérabilités actives (DefectDojo par l'exporter), alertes Alertmanager, dernier e-mail de `alertes@` (IMAP) | — |
+
+Un résultat obtenu avant l'ouverture de la console porte la mention **« préparé à HH:MM »** (en jaune). Un résultat obtenu pendant la séance porte « en direct » (en vert). L'onglet **Préparation** lance `scripts/demo_soutenance.py --preparer`, récupère le dernier rapport ZAP, met la base Trivy en cache, puis affiche une checklist : services UP, PR préparées, scan ZAP de moins de 24 h, RAM libre sur l'hôte. Chaque analyse produit un **rapport HTML** téléchargeable (analyse du plugin, k6, ZAP).
+
+**Analyse en direct (étape 2).** Les images sont lues dans `.github/workflows/security.yml` (version **et** empreinte sha256) : ce sont donc les mêmes qu'en CI. Gitleaks utilise l'image officielle de la même version que le binaire de la CI. Le plugin est écrit dans un dossier temporaire, avec une clé factice tirée au hasard, puis supprimé. La décision vient de `security_gate.evaluer()`, avec `security/policy.yml` et `security/exceptions.yml` tels quels. Le seul ajout est un profil `console`, en mémoire, limité aux trois outils lancés : sans lui, la gate refuserait l'absence des rapports Trivy image (principe « fail-closed »). Les résultats sont réimportés dans les tests Gitleaks, Semgrep et Trivy fs de la pipeline Sécurité, comme le fait `--preparer`. L'analyse de la version corrigée les clôture. Mesures : 8,0 s pour la version vulnérable (Gitleaks 1,2 s, Trivy 2,7 s, Semgrep 7,9 s), décision **BLOQUÉ** (2 CRITICAL : CWE-798 ligne 25, CWE-89 ligne 43). DefectDojo enregistre 1 nouveau résultat Gitleaks et 1 nouveau résultat Semgrep. Prometheus voit les 2 CRITICAL 60 s plus tard. `VulnerabiliteCritique` part, et l'e-mail arrive dans `alertes@`. La version corrigée donne **AUTORISÉ** en 7,4 s, clôture les 2 résultats, et Prometheus revient à 0 en 30 s.
+
+#### 4.14.3 Sécurité de la console
+
+La console pilote des outils puissants (Docker, `gh`, DefectDojo) : elle est protégée comme une interface d'administration.
+
+| Mesure | Mise en œuvre | Vérification |
+|---|---|---|
+| Boucle locale uniquement | `app.run(host="127.0.0.1")`, constante non configurable ; tout en-tête `Host` autre que `127.0.0.1:port` ou `localhost:port` est refusé (DNS rebinding) | `Host: evil.example` → 403 |
+| Liste blanche d'actions | 7 actions nommées (`ACTIONS`), sans paramètre ; chaque commande est une liste d'arguments fixe, `subprocess` sans shell | action inconnue → 404 ; test `test_commandes_sans_shell` |
+| Jeton anti-CSRF | Jeton aléatoire de 256 bits par démarrage, exigé dans l'en-tête `X-Jeton-CSRF` de chaque POST (comparaison à temps constant) ; en-tête `Origin` contrôlé | POST sans jeton ou depuis une autre origine → 403 |
+| Une exécution à la fois | Un verrou par type d'action | second clic → 409 |
+| Aucun secret affiché | Gitleaks en `--redact` ; toutes les valeurs secrètes de `.env` (`*PASSWORD*`, `*TOKEN*`, `*KEY*`…), la clé factice de la démo et tout motif de jeton GitHub sont masqués dans les journaux, les résultats, les rapports JSON conservés et les rapports HTML | contrôle des rapports : clé absente |
+| Navigateur verrouillé | CSP `default-src 'self'`, aucun script ni style en ligne, `frame-ancestors 'none'`, `nosniff`, `no-referrer` ; données insérées par `textContent`, jamais `innerHTML` ; rapports HTML échappés | l'injection d'un style par Playwright est refusée par la CSP (constaté) |
+| Téléchargements bornés | Noms de rapport validés par une expression régulière, dossier fixe | `..%2F..%2F.env` → 404 |
+| Analysée comme le reste | Semgrep (`p/php`, `p/owasp-top-ten`, `p/secrets`, règles maison) : **0 résultat** ; Gitleaks : **aucun secret** ; dépendances épinglées dans `console/requirements.txt` (Flask 3.1.3, Werkzeug 3.1.9), analysées par Trivy fs : **0 vulnérabilité** | même pipeline que le webmail |
+
+Tests : `tests/test_console.py`, 12 tests (Host, CSRF, origine, liste blanche, verrou, noms de rapports, masquage, échappement HTML, décision de la gate, commandes sans shell). Flask ne fait pas partie de `tests/requirements.txt`, que cette phase ne modifie pas : ces tests passent en local et sont ignorés (`importorskip`) dans le job « Tests » de la CI.
+
+#### 4.14.4 Captures
+
+![Console, étape 1](captures/80-console-architecture.png)
+*Capture 80 — Étape 1 : les 5 blocs de l'architecture, 9/9 services UP, 24/24 cibles Prometheus, pipelines de `main` vertes.*
+
+![Console, analyse bloquée](captures/81-console-analyse-bloquee.png)
+*Capture 81 — Étape 2, version vulnérable : analyses en 8 s, décision BLOQUÉ de la vraie gate, 2 CRITICAL avec fichier, ligne et CWE, import DefectDojo et Prometheus confirmés.*
+
+![Console, analyse autorisée](captures/82-console-analyse-autorisee.png)
+*Capture 82 — Étape 2, version corrigée : AUTORISÉ, 0 CRITICAL ; les résultats de la version vulnérable sont clôturés dans DefectDojo.*
+
+![Console, pipeline](captures/83-console-pipeline.png)
+*Capture 83 — Étape 3 : PR #21 rouge (Security gate en échec, fusion bloquée) et PR #22 verte et fusionnée, avec la durée de chaque job ; checks obligatoires signalés.*
+
+![Console, DAST](captures/84-console-dast.png)
+*Capture 84 — Étape 4 : dernier DAST de `main` (préparé, avec son heure) et ZAP baseline lancé depuis la console (19 requêtes vues dans Loki), en-têtes de sécurité posés par Traefik, risque accepté `csp-roundcube`.*
+
+![Console, déploiement](captures/85-console-deploiement.png)
+*Capture 85 — Étape 5 : commit en production, signature cosign valide (identité du workflow de `main`), sondes 6/6, 11 min 15 s du push à la production.*
+
+![Console, charge](captures/86-console-charge.png)
+*Capture 86 — Étape 6 : k6 lancé depuis la console (20 VU, 30 s), p95 442 ms, 0 % d'erreurs, pics de CPU et de RAM, lien Grafana sur la période du test.*
+
+![Console, sécurité observée](captures/87-console-securite-observee.png)
+*Capture 87 — Étape 7, juste après l'analyse de la version vulnérable : 2 CRITICAL actives dans DefectDojo, alertes `VulnerabiliteCritique` en cours, e-mail « Nouvelle vulnérabilité critique » reçu.*
+
+![Console, préparation](captures/88-console-preparation.png)
+*Capture 88 — Onglet Préparation : la checklist, avant `--preparer`. Deux points sont rouges, et c'est attendu : la PR vulnérable n'est pas encore ouverte (la #21 date de la répétition), et l'hôte n'a que 2,9 Gio libres pendant la séance de développement (fermer les applications avant la soutenance).*
+
+![Console, sécurité](captures/89-console-securite.png)
+*Capture 89 — Onglet « Sécurité de la console » : les mesures qui protègent la console elle-même.*
+
+#### 4.14.5 Difficultés
+
+| Problème | Correction |
+|---|---|
+| Un engagement DefectDojo propre à la console créait un second test « Gitleaks » : l'exporter publiait alors deux séries identiques, et Prometheus en rejetait 21 (`different value but same timestamp`) | Réimport dans les tests de la pipeline Sécurité, comme `--preparer` ; l'engagement de la console a été supprimé |
+| La gate refusait les rapports Trivy image manquants (fail-closed) | Profil `console` ajouté en mémoire (3 outils), mêmes seuils et mêmes exceptions |
+| Trivy ne reconnaît que les fichiers nommés `requirements.txt` | Dépendances de la console dans `console/requirements.txt`, donc analysées en CI |
+| Première analyse Trivy en 70 s (téléchargement de sa base) | Volume `console-trivy-cache`, rempli par la préparation : 2,7 s ensuite |
+| Le profil k6 « charge » dure 5 min | `--vus 20 --duration 30s` passés à k6 : ils remplacent les scénarios du script, que cette phase ne modifie pas |
+
 ## 5. Résultats chiffrés
 
 ### 5.1 Réduction des vulnérabilités
@@ -1996,4 +2080,14 @@ Le résultat le plus parlant est la boucle complète : l'observabilité a **dés
 | 77 | [`77-dashboard-application-demo.png`](captures/77-dashboard-application-demo.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
 | 78 | [`78-rapport-pdf.png`](captures/78-rapport-pdf.png) | [4.13 Phase 12 — Documentation finale](#413-phase-12--documentation-finale) |
 | 79 | [`79-rapport-docx-word.png`](captures/79-rapport-docx-word.png) | [4.13 Phase 12 — Documentation finale](#413-phase-12--documentation-finale) |
+| 80 | [`80-console-architecture.png`](captures/80-console-architecture.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 81 | [`81-console-analyse-bloquee.png`](captures/81-console-analyse-bloquee.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 82 | [`82-console-analyse-autorisee.png`](captures/82-console-analyse-autorisee.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 83 | [`83-console-pipeline.png`](captures/83-console-pipeline.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 84 | [`84-console-dast.png`](captures/84-console-dast.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 85 | [`85-console-deploiement.png`](captures/85-console-deploiement.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 86 | [`86-console-charge.png`](captures/86-console-charge.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 87 | [`87-console-securite-observee.png`](captures/87-console-securite-observee.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 88 | [`88-console-preparation.png`](captures/88-console-preparation.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 89 | [`89-console-securite.png`](captures/89-console-securite.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
 <!-- /index-captures -->
