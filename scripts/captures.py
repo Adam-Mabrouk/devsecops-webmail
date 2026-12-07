@@ -50,6 +50,15 @@ stress côte à côte (--k6-avant TESTID, par défaut le plus ancien ; après = 
   49-mail-alerte-page-erreur.png  E-mail « Webmail en erreur (page de connexion inutilisable) »
   50-k6-terminal-stress-apres.png Sortie de k6, stress après corrections
 
+Vérification de l'alerting corrigé (phase 10), profil k6 stresscourt :
+--seulement alerting-direct, PENDANT l'effondrement (vers la fin du palier de 130 VU) :
+  51-prometheus-alertes-effondrement.png  Alertes en cours dans Prometheus (ForceBrute comprise)
+  52-alertmanager-force-brute-inhibee.png Alertmanager : ForceBruteConnexion inhibée
+--seulement alerting-apres, après le test et le redémarrage de GreenMail :
+  53-dashboard-application-stresscourt.png  Vue d'ensemble et trafic : 5xx au point d'entrée
+  54-k6-jvm-greenmail.png         Rangée « Effet sur la plateforme » : tas Java et ramasse-miettes
+  55-mails-alertes-stresscourt.png Boîte alertes@ : alertes reçues, aucune force brute
+
 Prérequis : les piles app et observability sont démarrées, fichier .env présent.
 Utilisation (depuis la racine du dépôt) :
   .venv\\Scripts\\python scripts/captures.py              # génère du trafic puis capture (01 à 07)
@@ -94,7 +103,8 @@ CAPTURES_DAST = ("zap-rapport", "loki-zap", "dashboards-zap")
 # « correction » après le réimport qui la clôt (voir docs/scenarios-demo.md).
 CAPTURES_DEFECTDOJO = ("defectdojo", "correction")
 # Phase 10 (tests de charge k6) : après scripts/test_charge.py.
-CAPTURES_K6 = ("k6", "alerte-mail", "mail-latence", "optimisation", "page-erreur")
+CAPTURES_K6 = ("k6", "alerte-mail", "mail-latence", "optimisation", "page-erreur", "alerting-direct",
+               "alerting-apres")
 RESULTATS_K6 = RACINE / "load-tests" / "k6" / "results"
 DEFECTDOJO = "http://127.0.0.1:8081"
 # Requêtes de ZAP, reconnues à leur User-Agent (option -config de deploy-dast.yml).
@@ -598,6 +608,52 @@ def capture_mail_alerte(navigateur, env: dict[str, str], motifs: tuple[str, ...]
     contexte.close()
 
 
+def capture_alerting_direct(page: Page) -> None:
+    """Pendant l'effondrement : alertes en cours dans Prometheus, puis Alertmanager avec les
+    alertes inhibées affichées (ForceBruteConnexion inhibée par ImapEnEchecRecent)."""
+    page.goto(PROMETHEUS + "/alerts?state=firing")
+    page.get_by_text("TraefikAucunServeurSain").first.wait_for()
+    page.wait_for_timeout(1500)
+    for bouton in page.locator("button.mantine-Accordion-control").all():
+        texte = bouton.inner_text()
+        if "firing" in texte.lower() and any(n in texte for n in (
+                "TraefikAucunServeurSain", "TauxErreurs5xxEleve", "ForceBruteConnexion", "ImapEnEchecRecent")):
+            bouton.click()
+            page.wait_for_timeout(300)
+    page.evaluate("window.scrollTo(0, 0)")
+    page.wait_for_timeout(1000)
+    capturer(page, "51-prometheus-alertes-effondrement.png")
+    page.goto("http://127.0.0.1:9093/#/alerts?silenced=false&inhibited=true&active=true")
+    page.get_by_text("ForceBruteConnexion").first.wait_for()
+    page.wait_for_timeout(1500)
+    page.get_by_text("Expand all groups").click()
+    page.wait_for_timeout(1000)
+    capturer(page, "52-alertmanager-force-brute-inhibee.png")
+
+
+def captures_alerting_apres(navigateur, page: Page, env: dict[str, str]) -> None:
+    analyse = derniere_analyse_k6("stresscourt")
+    debut, fin = periode_k6(analyse)
+    image = image_lignes(page, "dsw-application", "Vue d'ensemble", "Disponibilité (sondes blackbox)", debut, fin)
+    (SORTIE / "53-dashboard-application-stresscourt.png").write_bytes(image)
+    print("  -> docs/captures/53-dashboard-application-stresscourt.png")
+    image = image_lignes(page, "dsw-k6", "Effet sur la plateforme", None, debut, fin, analyse["testid"])
+    (SORTIE / "54-k6-jvm-greenmail.png").write_bytes(image)
+    print("  -> docs/captures/54-k6-jvm-greenmail.png")
+    contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
+    p = contexte.new_page()
+    p.goto(WEBMAIL + "/")
+    p.fill("#rcmloginuser", f"alertes@{env['MAIL_DOMAIN']}")
+    p.fill("#rcmloginpwd", env["ALERT_MAILBOX_PASSWORD"])
+    p.click("#rcmloginsubmit")
+    p.wait_for_url(re.compile(r"_task=mail"), timeout=15000)
+    p.locator("#messagelist tbody tr").first.wait_for()
+    p.wait_for_load_state("networkidle")
+    p.wait_for_timeout(1500)
+    capturer(p, "55-mails-alertes-stresscourt.png")
+    contexte.close()
+
+
 def capture_mail_latence(navigateur, env: dict[str, str]) -> None:
     """E-mail d'alerte LatenceP95Elevee envoyé pendant le test de pic (boîte alertes@)."""
     contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": HAUTEUR}, locale="fr-FR")
@@ -731,7 +787,7 @@ def main() -> None:
                 capture_rapport_zap(page, RACINE / args.rapport_zap_avant, "23-zap-rapport-avant-corrections.png")
                 capture_rapport_zap(page, RACINE / args.rapport_zap, "29-zap-rapport-apres-corrections.png")
             if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes", "loki-zap", "dashboards-zap",
-                "defectdojo", "correction", "k6", "alerte-mail", "optimisation", "page-erreur"} & set(cles):
+                "defectdojo", "correction", "k6", "alerte-mail", "optimisation", "page-erreur", "alerting-apres"} & set(cles):
                 connexion_grafana(page, env)
             if "loki" in cles:
                 visite_fraiche(navigateur, env)
@@ -771,6 +827,10 @@ def main() -> None:
                 capture_mail_latence(navigateur, env)
             if "optimisation" in cles:
                 captures_optimisation(page, args.k6_avant)
+            if "alerting-direct" in cles:
+                capture_alerting_direct(page)
+            if "alerting-apres" in cles:
+                captures_alerting_apres(navigateur, page, env)
             if "page-erreur" in cles:
                 capture_page_erreur(page, args.depuis, args.jusqua)
                 capture_mail_alerte(navigateur, env, ("[ALERTE CRITICAL]", "Webmail en erreur"),

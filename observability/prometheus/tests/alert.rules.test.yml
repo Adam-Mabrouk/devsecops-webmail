@@ -6,7 +6,8 @@ rule_files:
 evaluation_interval: 15s
 
 tests:
-  # Webmail : la sonde échoue 1 min 30 -> alerte critique (seuil « for: 1m »).
+  # Webmail : la sonde échoue à partir de 30 s -> proportion de réussite sous 80 % dès 30 s,
+  # alerte après le « for: 30s » (rien à 45 s, alerte à 2 min : 2 réussites sur 9 sondes).
   - interval: 15s
     input_series:
       - series: 'probe_success{job="blackbox-http", cible="Webmail (via Traefik)", instance="http://traefik:80/"}'
@@ -22,14 +23,14 @@ tests:
                          cible: "Webmail (via Traefik)", instance: "http://traefik:80/"}
             exp_annotations:
               titre: Webmail indisponible
-              resume: "La sonde HTTP « Webmail (via Traefik) » échoue depuis plus d'une minute."
+              resume: "La sonde HTTP « Webmail (via Traefik) » ne réussit que 22.22% du temps sur 5 min (seuil : 80 %)."
               description: >-
                 Le parcours utilisateur (http://localhost:8080 via Traefik) ne répond plus en 2xx.
                 Vérifier l'état des conteneurs traefik et roundcube (docker compose -f docker-compose.app.yml ps).
               dashboard: http://127.0.0.1:3000/d/dsw-application
 
   # Page d'erreur en HTTP 200 (phase 10, optimisation) : la sonde HTTP reste bonne, la sonde
-  # de contenu échoue -> WebmailPageErreur après 1 min, et WebmailIndisponible ne part pas.
+  # de contenu échoue -> WebmailPageErreur, et WebmailIndisponible ne part pas.
   - interval: 15s
     input_series:
       - series: 'probe_success{job="blackbox-http", cible="Webmail (via Traefik)", instance="http://traefik:80/"}'
@@ -50,7 +51,7 @@ tests:
                          cible: "Webmail (page de connexion fonctionnelle)", instance: "http://traefik:80/?_task=login"}
             exp_annotations:
               titre: Webmail en erreur (page de connexion inutilisable)
-              resume: "La sonde « Webmail (page de connexion fonctionnelle) » échoue depuis plus d'une minute : le webmail répond, mais sans formulaire de connexion."
+              resume: "La sonde « Webmail (page de connexion fonctionnelle) » ne réussit que 22.22% du temps sur 5 min : le webmail répond, mais sans formulaire de connexion."
               description: >-
                 Roundcube renvoie une page d'erreur (souvent en HTTP 200, invisible pour la sonde HTTP et le taux de 5xx).
                 Cause la plus fréquente : base de données saturée ou injoignable. Chercher « too many clients » dans les
@@ -58,7 +59,7 @@ tests:
               dashboard: http://127.0.0.1:3000/d/dsw-application
 
   # Serveur mail (phase 10) : la sonde IMAP applicative échoue (GreenMail à court de mémoire,
-  # port encore ouvert) -> alerte critique après 1 min ; la sonde SMTP reste bonne -> rien pour elle.
+  # port encore ouvert) -> alerte critique ; la sonde SMTP reste bonne -> rien pour elle.
   - interval: 15s
     input_series:
       - series: 'probe_success{job="blackbox-imap", cible="IMAP (GreenMail)", instance="mailserver:3143"}'
@@ -76,13 +77,163 @@ tests:
                          cible: "IMAP (GreenMail)", instance: "mailserver:3143"}
             exp_annotations:
               titre: Serveur mail indisponible
-              resume: "La sonde « IMAP (GreenMail) » échoue depuis plus d'une minute : le serveur ne répond plus aux commandes."
+              resume: "La sonde « IMAP (GreenMail) » ne réussit que 22.22% du temps sur 5 min : le serveur ne répond plus aux commandes."
               description: >-
                 Le port est peut-être encore ouvert, mais le serveur ne traite plus les commandes : les
                 utilisateurs ne peuvent plus se connecter au webmail ni envoyer d'e-mails. Consulter les logs
                 de mailserver (Loki) ; GreenMail à court de mémoire : docker compose -f docker-compose.app.yml
                 restart mailserver (il garde les e-mails en mémoire, ils sont perdus au redémarrage).
               dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+  # Sondes instables (phase 10, stress après optimisation) : une sonde sur deux réussit.
+  # Avec l'ancienne règle (== 0 pendant 1 min), chaque succès remettait le délai à zéro et
+  # rien ne partait. Avec la proportion sur 5 min (50 %), les trois alertes se déclenchent.
+  - interval: 15s
+    input_series:
+      - series: 'probe_success{job="blackbox-http", cible="Webmail (via Traefik)", instance="http://traefik:80/"}'
+        values: "1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1"
+      - series: 'probe_success{job="blackbox-webmail-contenu", cible="Webmail (page de connexion fonctionnelle)", instance="http://traefik:80/?_task=login"}'
+        values: "1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1"
+      - series: 'probe_success{job="blackbox-imap", cible="IMAP (GreenMail)", instance="mailserver:3143"}'
+        values: "1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1"
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WebmailIndisponible
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: webmail, job: blackbox-http,
+                         cible: "Webmail (via Traefik)", instance: "http://traefik:80/"}
+            exp_annotations:
+              titre: Webmail indisponible
+              resume: "La sonde HTTP « Webmail (via Traefik) » ne réussit que 52.94% du temps sur 5 min (seuil : 80 %)."
+              description: >-
+                Le parcours utilisateur (http://localhost:8080 via Traefik) ne répond plus en 2xx.
+                Vérifier l'état des conteneurs traefik et roundcube (docker compose -f docker-compose.app.yml ps).
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+      - eval_time: 4m
+        alertname: WebmailPageErreur
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: webmail, job: blackbox-webmail-contenu,
+                         cible: "Webmail (page de connexion fonctionnelle)", instance: "http://traefik:80/?_task=login"}
+            exp_annotations:
+              titre: Webmail en erreur (page de connexion inutilisable)
+              resume: "La sonde « Webmail (page de connexion fonctionnelle) » ne réussit que 52.94% du temps sur 5 min : le webmail répond, mais sans formulaire de connexion."
+              description: >-
+                Roundcube renvoie une page d'erreur (souvent en HTTP 200, invisible pour la sonde HTTP et le taux de 5xx).
+                Cause la plus fréquente : base de données saturée ou injoignable. Chercher « too many clients » dans les
+                logs de db et « DB Error » dans ceux de roundcube (Loki).
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+      - eval_time: 4m
+        alertname: ServeurMailIndisponible
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: mailserver, job: blackbox-imap,
+                         cible: "IMAP (GreenMail)", instance: "mailserver:3143"}
+            exp_annotations:
+              titre: Serveur mail indisponible
+              resume: "La sonde « IMAP (GreenMail) » ne réussit que 52.94% du temps sur 5 min : le serveur ne répond plus aux commandes."
+              description: >-
+                Le port est peut-être encore ouvert, mais le serveur ne traite plus les commandes : les
+                utilisateurs ne peuvent plus se connecter au webmail ni envoyer d'e-mails. Consulter les logs
+                de mailserver (Loki) ; GreenMail à court de mémoire : docker compose -f docker-compose.app.yml
+                restart mailserver (il garde les e-mails en mémoire, ils sont perdus au redémarrage).
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+  # Un échec isolé (1 sonde sur 20) ne déclenche rien.
+  - interval: 15s
+    input_series:
+      - series: 'probe_success{job="blackbox-http", cible="Webmail (via Traefik)", instance="http://traefik:80/"}'
+        values: "1 1 1 1 1 1 1 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: WebmailIndisponible
+        exp_alerts: []
+
+  # Erreurs 5xx (phase 10) : 99 % de 503 générés par Traefik (aucun serveur sain). Le service
+  # Roundcube ne voit que des 200 ; le point d'entrée « web » voit les 503 -> alerte.
+  - interval: 15s
+    input_series:
+      - series: 'traefik_service_requests_total{service="roundcube@file", code="200", method="GET"}'
+        values: "0+10x20"
+      - series: 'traefik_entrypoint_requests_total{entrypoint="web", code="200", method="GET"}'
+        values: "0+10x20"
+      - series: 'traefik_entrypoint_requests_total{entrypoint="web", code="503", method="GET"}'
+        values: "0+990x20"
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: TauxErreurs5xxEleve
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: TauxErreurs5xxEleve
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: roundcube}
+            exp_annotations:
+              titre: Taux d'erreurs 5xx élevé
+              resume: "99% des requêtes finissent en erreur 5xx (seuil : 5 %)."
+              description: >-
+                Erreurs côté serveur, générées par Roundcube (base de données, IMAP) ou par Traefik lui-même
+                (503 : aucun serveur sain, voir TraefikAucunServeurSain). Consulter les logs Roundcube et Traefik dans Loki.
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+
+  # Aucun serveur sain (phase 10) : Roundcube échoue au contrôle de santé de Traefik une fois
+  # sur deux à partir d'1 min (retiré puis remis) -> alerte ; sain au début -> rien.
+  - interval: 15s
+    input_series:
+      - series: 'traefik_service_server_up{service="roundcube@file", url="http://roundcube:8080", instance="traefik:8082", job="traefik"}'
+        values: "1 1 1 1 0 1 0 1 0 1 0 1 0 1 0 1"
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: TraefikAucunServeurSain
+        exp_alerts: []
+      - eval_time: 3m45s
+        alertname: TraefikAucunServeurSain
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: application, service: roundcube}
+            exp_annotations:
+              titre: Aucun serveur sain derrière Traefik
+              resume: "Roundcube n'a passé le contrôle de santé de Traefik que 50% du temps sur 3 min : Traefik répond 503 à sa place."
+              description: >-
+                Roundcube ne répond plus au contrôle de santé en moins de 5 s (processus Apache tous occupés,
+                souvent bloqués sur IMAP ou la base). Traefik le retire et renvoie 503 sans transmettre la requête.
+                Vérifier le serveur mail et la base (tableau Infrastructure), puis les processus Apache.
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+
+  # Source de l'inhibition de ForceBruteConnexion (phase 10) : active dès un échec IMAP (à 1 min)
+  # et pendant les 7 minutes qui suivent (fenêtre du comptage des connexions échouées + retard
+  # de Loki) : encore active à 7 min 30, résolue à 8 min 15. L'inhibition elle-même (Alertmanager) est vérifiée par scripts/verifier_inhibition.py.
+  - interval: 15s
+    input_series:
+      - series: 'probe_success{job="blackbox-imap", cible="IMAP (GreenMail)", instance="mailserver:3143"}'
+        values: "1 1 1 1 0 1+0x40"
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: ImapEnEchecRecent
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ImapEnEchecRecent
+        exp_alerts:
+          - exp_labels: {severity: info, domaine: application, service: mailserver, job: blackbox-imap,
+                         cible: "IMAP (GreenMail)", instance: "mailserver:3143"}
+            exp_annotations:
+              titre: Échec IMAP récent (inhibition)
+              resume: "Au moins une sonde « IMAP (GreenMail) » a échoué dans les 7 dernières minutes."
+              description: >-
+                Alerte d'inhibition, non notifiée : tant qu'elle est active, Alertmanager n'envoie pas
+                ForceBruteConnexion, dont les échecs de connexion peuvent venir de la panne IMAP.
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+      - eval_time: 7m30s
+        alertname: ImapEnEchecRecent
+        exp_alerts:
+          - exp_labels: {severity: info, domaine: application, service: mailserver, job: blackbox-imap,
+                         cible: "IMAP (GreenMail)", instance: "mailserver:3143"}
+            exp_annotations:
+              titre: Échec IMAP récent (inhibition)
+              resume: "Au moins une sonde « IMAP (GreenMail) » a échoué dans les 7 dernières minutes."
+              description: >-
+                Alerte d'inhibition, non notifiée : tant qu'elle est active, Alertmanager n'envoie pas
+                ForceBruteConnexion, dont les échecs de connexion peuvent venir de la panne IMAP.
+              dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+      - eval_time: 8m15s
+        alertname: ImapEnEchecRecent
+        exp_alerts: []
 
   # Force brute : 9 échecs -> rien ; 15 échecs -> alerte critique pour cette IP seulement.
   - interval: 30s

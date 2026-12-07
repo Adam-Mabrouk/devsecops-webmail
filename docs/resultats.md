@@ -436,3 +436,85 @@ Journal de l'allègement de la boîte : 110, 452, 703 puis 930 e-mails supprimé
 
 ![k6 en terminal, stress après](captures/50-k6-terminal-stress-apres.png)
 *50 — Sortie de k6, stress après corrections.*
+
+## Phase 10 (suite) — Correction des angles morts de l'alerting
+
+Profil `stresscourt` (40, 80, 100 VU, puis 130 VU pendant 5 min), `python scripts/test_charge.py stresscourt --vider-paliers`. Analyse et chronologie des alertes : `docs/rapport.md`, phase 10, section 9. Tests : `promtool test rules` (vert), `python scripts/verifier_inhibition.py` (OK).
+
+### Premier essai (inhibition sur 5 min : force brute envoyée à 00:46:19, en fin d'incident)
+
+#### stresscourt-20261206-232847 (2026-12-07T00:28:52 → 2026-12-07T00:40:42)
+
+| VU max | Requêtes | Req/s | p50 | p95 | p99 | max | Erreurs HTTP | Checks OK | Itérations | E-mails |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 130 | 145233 | 201.6 | 10 ms | 369 ms | 2 254 ms | 60 025 ms | 80.81 % | 9.90 % | 120159 | 2898 |
+
+p95 vue par Traefik : 2 449 ms
+
+| Conteneur | CPU max (% d'un cœur) | RAM max | Limite | Processus max | OOM |
+|---|---:|---:|---:|---:|---:|
+| Roundcube | 137 % | 498 Mio | 512 Mio | 86 | 0 |
+| PostgreSQL | 148 % | 199 Mio | 512 Mio | 86 | 0 |
+| Traefik | 85 % | 110 Mio | 256 Mio | 2 | 0 |
+| GreenMail | 704 % | 833 Mio | 1 024 Mio | 2 | 0 |
+
+JVM GreenMail : tas utilisé max 639 Mio, ramasse-miettes max 98 % du temps
+
+Journaux : 0 refus « too many clients » (PostgreSQL), 91 OutOfMemoryError (GreenMail)
+
+Alertes déclenchées : CpuConteneurEleve (db), CpuConteneurEleve (mailserver), CpuConteneurEleve (roundcube), ForceBruteConnexion (roundcube), ImapEnEchecRecent (IMAP (GreenMail)), LatenceP95Elevee (roundcube), MemoireConteneurElevee (roundcube), ServeurMailIndisponible (IMAP (GreenMail)), ServeurMailIndisponible (SMTP (GreenMail)), TauxErreurs5xxEleve (roundcube), TraefikAucunServeurSain (roundcube), WebmailIndisponible (Webmail (via Traefik)), WebmailPageErreur (Webmail (page de connexion fonctionnelle))
+
+| Palier | VU | Req/s | p50 | p95 | p99 | Erreurs HTTP | Échecs fonct. | CPU Roundcube | RAM Roundcube | CPU PostgreSQL | CPU GreenMail | RAM GreenMail | Tas Java GreenMail | GC GreenMail | Processus Roundcube | « too many clients » | SLO |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 40 VU | 40 | 36.5 | 216 ms | 358 ms | 397 ms | 0.00 % | 0 | 45 % | 150 Mio | 53 % | 13 % | 736 Mio | 317 Mio | 0 % | 19 | 0 | ✅ |
+| 80 VU | 82 | 70.9 | 223 ms | 495 ms | 718 ms | 0.00 % | 0 | 100 % | 231 Mio | 111 % | 57 % | 833 Mio | 408 Mio | 1 % | 35 | 0 | ✅ |
+| 100 VU | 103 | 74.0 | 239 ms | 1 955 ms | 3 069 ms | 0.00 % | 0 | 137 % | 345 Mio | 147 % | 130 % | 791 Mio | 529 Mio | 2 % | 61 | 0 | ❌ |
+| 130 VU | 130 | 500.8 | 8 ms | 35 ms | 130 ms | 98.96 % | 232362 | 120 % | 498 Mio | 148 % | 704 % | 812 Mio | 639 Mio | 98 % | 86 | 0 | ❌ |
+
+Premier palier hors objectifs (p95 ≥ 800 ms ou erreurs ≥ 1 %) : 100 VU
+
+### Second essai (inhibition sur 7 min : force brute inhibée puis résolue, jamais envoyée)
+
+#### stresscourt-20261206-234808 (2026-12-07T00:48:13 → 2026-12-07T01:00:08)
+
+| VU max | Requêtes | Req/s | p50 | p95 | p99 | max | Erreurs HTTP | Checks OK | Itérations | E-mails |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 130 | 293658 | 404.8 | 18 ms | 291 ms | 981 ms | 60 075 ms | 88.25 % | 7.10 % | 261889 | 2906 |
+
+p95 vue par Traefik : 1 678 ms
+
+| Conteneur | CPU max (% d'un cœur) | RAM max | Limite | Processus max | OOM |
+|---|---:|---:|---:|---:|---:|
+| Roundcube | 219 % | 498 Mio | 512 Mio | 87 | 0 |
+| PostgreSQL | 277 % | 198 Mio | 512 Mio | 86 | 0 |
+| Traefik | 118 % | 99 Mio | 256 Mio | 1 | 0 |
+| GreenMail | 680 % | 805 Mio | 1 024 Mio | 1 | 0 |
+
+JVM GreenMail : tas utilisé max 639 Mio, ramasse-miettes max 96 % du temps
+
+Journaux : 0 refus « too many clients » (PostgreSQL), 33 OutOfMemoryError (GreenMail)
+
+Alertes déclenchées : CpuConteneurEleve (db), CpuConteneurEleve (mailserver), CpuConteneurEleve (roundcube), ForceBruteConnexion (roundcube), ImapEnEchecRecent (IMAP (GreenMail)), LatenceP95Elevee (roundcube), MemoireConteneurElevee (roundcube), ServeurMailIndisponible (IMAP (GreenMail)), ServeurMailIndisponible (SMTP (GreenMail)), TauxErreurs5xxEleve (roundcube), TraefikAucunServeurSain (roundcube), WebmailIndisponible (Webmail (via Traefik)), WebmailPageErreur (Webmail (page de connexion fonctionnelle))
+
+| Palier | VU | Req/s | p50 | p95 | p99 | Erreurs HTTP | Échecs fonct. | CPU Roundcube | RAM Roundcube | CPU PostgreSQL | CPU GreenMail | RAM GreenMail | Tas Java GreenMail | GC GreenMail | Processus Roundcube | « too many clients » | SLO |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 40 VU | 45 | 36.4 | 220 ms | 374 ms | 405 ms | 0.00 % | 0 | 50 % | 150 Mio | 54 % | 12 % | 500 Mio | 368 Mio | 0 % | 20 | 0 | ✅ |
+| 80 VU | 82 | 70.4 | 226 ms | 513 ms | 755 ms | 0.00 % | 0 | 105 % | 225 Mio | 116 % | 52 % | 659 Mio | 414 Mio | 1 % | 35 | 0 | ✅ |
+| 100 VU | 103 | 73.2 | 251 ms | 2 116 ms | 3 192 ms | 0.00 % | 0 | 140 % | 382 Mio | 153 % | 104 % | 788 Mio | 587 Mio | 2 % | 66 | 0 | ❌ |
+| 130 VU | 130 | 921.1 | 15 ms | 106 ms | 600 ms | 97.23 % | 424845 | 200 % | 498 Mio | 249 % | 680 % | 805 Mio | 639 Mio | 96 % | 87 | 0 | ❌ |
+
+Premier palier hors objectifs (p95 ≥ 800 ms ou erreurs ≥ 1 %) : 100 VU
+
+### Captures
+
+`--seulement alerting-direct` pendant l'effondrement (51, 52), `--seulement alerting-apres` après le redémarrage de GreenMail (53 à 55).
+
+![Alertes pendant l'effondrement](captures/51-prometheus-alertes-effondrement.png)
+
+![ForceBruteConnexion inhibée](captures/52-alertmanager-force-brute-inhibee.png)
+
+![Tableau Application pendant stresscourt](captures/53-dashboard-application-stresscourt.png)
+
+![JVM de GreenMail](captures/54-k6-jvm-greenmail.png)
+
+![Boîte alertes@ après stresscourt](captures/55-mails-alertes-stresscourt.png)

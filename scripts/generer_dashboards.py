@@ -20,6 +20,7 @@ LOKI = {"type": "loki", "uid": "loki"}
 TAG = "devsecops-webmail"
 SVC = "container_label_com_docker_compose_service"
 TRAEFIK = 'service="roundcube@file"'
+ENTREE = 'entrypoint="web"'
 
 # Métriques de sécurité (phase 9, observability/security-exporter) :
 #   security_findings{severity="critical|high|medium|low|info", tool="gitleaks|semgrep|trivy-fs|trivy-image|zap"}
@@ -360,9 +361,11 @@ def application() -> Tableau:
            [cible(f"histogram_quantile(0.95, sum by (le) (rate({dur}[$__rate_interval])))")], "s",
            seuils_=((None, "green"), (0.5, "orange"), (1, "red")), sparkline=True)
     t.stat("Erreurs 5xx", 4, 5,
-           [cible(f'100 * sum(rate(traefik_service_requests_total{{{TRAEFIK}, code=~"5.."}}[$__rate_interval])) '
-                  f"/ {total} or vector(0)")], "percent",
-           seuils_=((None, "green"), (1, "orange"), (5, "red")), decimales=2, sparkline=True)
+           [cible(f'100 * sum(rate(traefik_entrypoint_requests_total{{{ENTREE}, code=~"5.."}}[$__rate_interval])) '
+                  f"/ sum(rate(traefik_entrypoint_requests_total{{{ENTREE}}}[$__rate_interval])) or vector(0)")],
+           "percent", seuils_=((None, "green"), (1, "orange"), (5, "red")), decimales=2, sparkline=True,
+           description="Point d'entrée « web » de Traefik : inclut les 503 que Traefik génère lui-même quand "
+                       "Roundcube ne passe plus son contrôle de santé (phase 10), absents des métriques de service.")
     t.stat("Erreurs 4xx", 4, 5,
            [cible(f'100 * sum(rate(traefik_service_requests_total{{{TRAEFIK}, code=~"4.."}}[$__rate_interval])) '
                   f"/ {total} or vector(0)")], "percent",
@@ -384,12 +387,13 @@ def application() -> Tableau:
 
     t.ligne("Trafic HTTP (Traefik)")
     t.courbe("Requêtes / s par classe de statut", 12, 9,
-             [cible(f'sum by (classe) (label_replace(rate({req}[$__rate_interval]), "classe", "${{1}}xx", "code", "(.).."))',
-                    "{{classe}}")],
+             [cible(f'sum by (classe) (label_replace(rate(traefik_entrypoint_requests_total{{{ENTREE}}}[$__rate_interval]), '
+                    f'"classe", "${{1}}xx", "code", "(.).."))', "{{classe}}")],
              "reqps", empile=True, min_=0,
              surcharges=[_couleur("2xx", "green"), _couleur("3xx", "blue"), _couleur("4xx", "orange"),
                          _couleur("5xx", "red")],
-             description="Inclut les sondes blackbox (une requête toutes les 15 s).")
+             description="Point d'entrée « web » de Traefik : inclut les 503 générés par Traefik quand Roundcube "
+                         "est retiré (phase 10), et les sondes blackbox (une requête toutes les 15 s).")
     t.courbe("Latence (p50, p95, p99)", 12, 9,
              [cible(f"histogram_quantile(0.50, sum by (le) (rate({dur}[$__rate_interval])))", "p50"),
               cible(f"histogram_quantile(0.95, sum by (le) (rate({dur}[$__rate_interval])))", "p95", "B"),
@@ -398,9 +402,14 @@ def application() -> Tableau:
     t.courbe("Taux d'erreurs 4xx / 5xx", 12, 8,
              [cible(f'100 * (sum(rate(traefik_service_requests_total{{{TRAEFIK}, code=~"4.."}}[$__rate_interval])) or vector(0)) / {total}',
                     "4xx"),
-              cible(f'100 * (sum(rate(traefik_service_requests_total{{{TRAEFIK}, code=~"5.."}}[$__rate_interval])) or vector(0)) / {total}',
-                    "5xx", "B")],
-             "percent", min_=0, surcharges=[_couleur("4xx", "orange"), _couleur("5xx", "red")])
+              cible(f'100 * (sum(rate(traefik_entrypoint_requests_total{{{ENTREE}, code=~"5.."}}[$__rate_interval])) or vector(0)) '
+                    f"/ sum(rate(traefik_entrypoint_requests_total{{{ENTREE}}}[$__rate_interval]))",
+                    "5xx (point d'entrée)", "B"),
+              cible(f"100 * (1 - max(traefik_service_server_up{{{TRAEFIK}}}))", "Roundcube retiré par Traefik", "C")],
+             "percent", min_=0, surcharges=[_couleur("4xx", "orange"), _couleur("5xx (point d'entrée)", "red"),
+                                            _couleur("Roundcube retiré par Traefik", "purple")],
+             description="5xx mesurés au point d'entrée (503 de Traefik compris). « Roundcube retiré » = 100 % "
+                         "quand le contrôle de santé de Traefik échoue.")
     t.courbe("Requêtes / s par méthode", 12, 8,
              [cible(f"sum by (method) (rate({req}[$__rate_interval]))", "{{method}}")], "reqps", min_=0)
 
@@ -628,6 +637,20 @@ def panneaux_ressources_charge(t: Tableau, sel_k6: str) -> None:
                  "percent", min_=0, max_=100, surcharges=[_axe_droit("VU k6")],
                  description="Working set / mem_limit. L'alerte MemoireConteneurElevee se déclenche au-delà de 85 %.")
     p["transformations"] = _renommer_services()
+    # Phase 10 : JVM de GreenMail (agent JMX exporter), le goulot mesuré par les stress.
+    t.courbe("GreenMail : tas Java (+ VU k6)", 12, 9,
+             [cible('sum(jvm_memory_used_bytes{job="greenmail-jvm", area="heap"})', "Tas utilisé"),
+              cible('sum(jvm_memory_max_bytes{job="greenmail-jvm", area="heap"})', "Tas maximal (-Xmx)", "B"),
+              _vus(sel_k6)],
+             "bytes", min_=0, surcharges=[_axe_droit("VU k6")],
+             description="Mesuré dans la JVM (JMX exporter), contrairement à la mémoire du conteneur : avec -Xms = -Xmx, "
+                         "le tas est réservé d'avance et cAdvisor le voit toujours plein.")
+    t.courbe("GreenMail : temps passé en ramasse-miettes (+ VU k6)", 12, 9,
+             [cible('100 * sum by (gc) (rate(jvm_gc_collection_seconds_sum{job="greenmail-jvm"}[$__rate_interval]))',
+                    "{{gc}}"), _vus(sel_k6)],
+             "percent", min_=0, surcharges=[_axe_droit("VU k6")],
+             description="Part du temps (100 % = une seconde de ramasse-miettes par seconde ; plusieurs threads G1 "
+                         "peuvent dépasser 100 %). Une hausse continue annonce l'OutOfMemoryError.")
 
 
 def tests_de_charge() -> Tableau:
@@ -728,7 +751,8 @@ def tests_de_charge() -> Tableau:
              [cible('sum(container_processes{container_label_com_docker_compose_service="roundcube"})',
                     "Processus Apache/PHP"), _vus()],
              "short", min_=0, surcharges=[_axe_droit("VU k6")],
-             description="Apache prefork : un processus par requête en cours (MaxRequestWorkers = 150).")
+             description="Apache prefork : un processus par requête en cours (MaxRequestWorkers = 80 depuis "
+                         "l'optimisation de la phase 10, 150 avant).")
     panneaux_ressources_charge(t, K6)
     return t
 

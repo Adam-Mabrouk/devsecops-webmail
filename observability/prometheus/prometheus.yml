@@ -92,6 +92,11 @@ scrape_configs:
         labels: {cible: "SMTP (GreenMail)"}
     relabel_configs: *blackbox_relabel
 
+  # JVM de GreenMail (phase 10) : agent JMX exporter (mailserver/Dockerfile).
+  - job_name: greenmail-jvm
+    static_configs:
+      - targets: ["mailserver:9404"]
+
   # --- Sécurité (phase 9) : DefectDojo, exceptions.yml, GitHub Actions ---
   # Démarré avec docker-compose.security.yml ; absent = cible « down », sans autre effet.
   - job_name: security-exporter

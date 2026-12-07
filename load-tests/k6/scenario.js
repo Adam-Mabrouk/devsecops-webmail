@@ -49,6 +49,20 @@ const PROFILS = {
       { duration: '90s', target: vus },
     ]).concat([{ duration: '1m', target: 0 }]),
   },
+  // Stress court jusqu'à la rupture (phase 10, vérification de l'alerting) : paliers de
+  // 2 min à 40, 80 et 100 VU, puis 130 VU pendant 5 min (GreenMail a cédé dès 130 VU au
+  // stress précédent) : le temps que les alertes à fenêtre de 5 min se déclenchent.
+  stresscourt: {
+    executor: 'ramping-vus', startVUs: 0, gracefulRampDown: '30s',
+    stages: [40, 80, 100].flatMap((vus) => [
+      { duration: '30s', target: vus },
+      { duration: '90s', target: vus },
+    ]).concat([
+      { duration: '30s', target: 130 },
+      { duration: '4m30s', target: 130 },
+      { duration: '1m', target: 0 },
+    ]),
+  },
   // Pic (spike) : trafic faible, afflux brutal (×30 en 10 s), puis retour au calme.
   pic: {
     executor: 'ramping-vus', startVUs: 0, gracefulRampDown: '30s',
