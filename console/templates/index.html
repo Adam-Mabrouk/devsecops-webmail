@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="jeton-csrf" content="{{ jeton }}">
+  <meta name="depot" content="{{ depot }}">
+  <title>Console DevSecOps — Webmail</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <script src="/static/console.js" defer></script>
+</head>
+<body>
+  <header class="bandeau">
+    <div class="marque">
+      <span class="logo" aria-hidden="true">◆</span>
+      <div>
+        <h1>Console DevSecOps</h1>
+        <p class="sous-titre">Webmail Roundcube · sécurité de la chaîne CI/CD + observabilité</p>
+      </div>
+    </div>
+    <nav class="onglets" role="tablist">
+      <button role="tab" class="onglet actif" data-onglet="demo">Démonstration guidée</button>
+      <button role="tab" class="onglet" data-onglet="preparation">Préparation</button>
+      <button role="tab" class="onglet" data-onglet="securite">Sécurité de la console</button>
+    </nav>
+    <div class="chrono" title="Chronomètre de la soutenance (5 min) — touche C : démarrer / arrêter">
+      <span id="chrono-valeur">5:00</span>
+      <button id="chrono-bouton" class="petit">Démarrer</button>
+      <button id="chrono-zero" class="petit secondaire" title="Remettre à 5:00">↺</button>
+    </div>
+    <span id="connexion" class="pastille inconnu" title="Flux en direct (Server-Sent Events)">flux</span>
+  </header>
+
+  <!-- ============================================================ démonstration guidée -->
+  <main id="onglet-demo" class="onglet-contenu">
+    <nav class="etapes" aria-label="Étapes de la démonstration">
+      <button data-etape="0"><b>1</b> Architecture</button>
+      <button data-etape="1"><b>2</b> Analyses</button>
+      <button data-etape="2"><b>3</b> Pipeline</button>
+      <button data-etape="3"><b>4</b> DAST</button>
+      <button data-etape="4"><b>5</b> Déploiement</button>
+      <button data-etape="5"><b>6</b> Charge</button>
+      <button data-etape="6"><b>7</b> Sécurité observée</button>
+    </nav>
+
+    <section class="carte" data-cle="architecture">
+      <header><span class="num">1</span><h2>Architecture : 5 blocs, un seul réseau</h2>
+        <div class="actions"><button data-rafraichir="architecture">Sonder maintenant</button></div></header>
+      <div class="corps"><div class="resultat" id="r-architecture"></div><aside class="construit" data-construit="architecture"></aside></div>
+    </section>
+
+    <section class="carte" data-cle="analyse">
+      <header><span class="num">2</span><h2>Analyses de sécurité en direct sur le plugin de démonstration</h2>
+        <div class="actions">
+          <button data-action="analyse-vulnerable" class="danger">Analyser la version vulnérable</button>
+          <button data-action="analyse-corrigee" class="secondaire">Analyser la version corrigée</button>
+        </div></header>
+      <div class="corps"><div class="resultat" id="r-analyse"></div><aside class="construit" data-construit="analyse"></aside></div>
+      <details class="journal" data-journal="analyse"><summary>Journal en direct</summary><pre></pre></details>
+    </section>
+
+    <section class="carte" data-cle="pipeline">
+      <header><span class="num">3</span><h2>Pipeline GitHub : la PR vulnérable est bloquée</h2>
+        <div class="actions"><button data-action="pipeline-complete" class="secondaire"
+          data-confirmer="Déclencher la pipeline complète sur main (gh workflow run security.yml) ? Si la branche demo-vulnerabilite existe encore, Gitleaks la verra et cette exécution sera rouge.">Déclencher la pipeline complète</button></div></header>
+      <div class="corps"><div class="resultat" id="r-pipeline"></div><aside class="construit" data-construit="pipeline"></aside></div>
+      <details class="journal" data-journal="pipeline"><summary>Journal en direct</summary><pre></pre></details>
+    </section>
+
+    <section class="carte" data-cle="dast">
+      <header><span class="num">4</span><h2>DAST : OWASP ZAP attaque l'application déployée</h2>
+        <div class="actions">
+          <button data-action="zap-prepare" class="secondaire">Récupérer le dernier scan de main</button>
+          <button data-action="zap-local" class="secondaire">ZAP baseline en local (≈ 2 min)</button>
+        </div></header>
+      <div class="corps"><div class="resultat" id="r-dast"></div><aside class="construit" data-construit="dast"></aside></div>
+      <details class="journal" data-journal="dast"><summary>Journal en direct</summary><pre></pre></details>
+    </section>
+
+    <section class="carte" data-cle="deploiement">
+      <header><span class="num">5</span><h2>Déploiement continu : image signée, sondée, en production</h2>
+        <div class="actions"><button data-rafraichir="deploiement">Actualiser</button></div></header>
+      <div class="corps"><div class="resultat" id="r-deploiement"></div><aside class="construit" data-construit="deploiement"></aside></div>
+    </section>
+
+    <section class="carte" data-cle="charge">
+      <header><span class="num">6</span><h2>Charge : 20 utilisateurs pendant 30 secondes</h2>
+        <div class="actions"><button data-action="k6">Lancer k6 (30 s, 20 VU)</button></div></header>
+      <div class="corps"><div class="resultat" id="r-charge"></div><aside class="construit" data-construit="charge"></aside></div>
+      <details class="journal" data-journal="charge"><summary>Journal en direct</summary><pre></pre></details>
+    </section>
+
+    <section class="carte" data-cle="observee">
+      <header><span class="num">7</span><h2>Sécurité observée : DefectDojo, alertes, e-mail</h2>
+        <div class="actions"><button data-rafraichir="observee">Actualiser</button></div></header>
+      <div class="corps"><div class="resultat" id="r-observee"></div><aside class="construit" data-construit="observee"></aside></div>
+    </section>
+
+    <footer class="navigation">
+      <button id="precedent" class="secondaire">← Précédent</button>
+      <span id="position">Étape 1 / 7</span>
+      <button id="suivant">Suivant →</button>
+    </footer>
+  </main>
+
+  <!-- ============================================================ préparation -->
+  <main id="onglet-preparation" class="onglet-contenu cache">
+    <section class="carte visible">
+      <header><span class="num">✓</span><h2>Préparer la soutenance</h2>
+        <div class="actions">
+          <button data-action="preparer" data-confirmer="Lancer scripts/demo_soutenance.py --preparer (≈ 5 min) : crée la branche demo-vulnerabilite et sa PR rouge. Ne plus rien pousser ensuite. Continuer ?">Préparer la soutenance</button>
+          <button data-rafraichir="preparation" class="secondaire">Revérifier</button>
+        </div></header>
+      <div class="corps"><div class="resultat" id="r-preparation"></div>
+        <aside class="construit"><h3>Ce que fait la préparation</h3>
+          <ol class="liste">
+            <li><code>scripts/demo_soutenance.py --preparer</code> : branche et PR vulnérables, pipeline rouge, import DefectDojo, fusion bloquée.</li>
+            <li>Téléchargement du rapport ZAP du dernier DAST de <code>main</code>.</li>
+            <li>Base Trivy mise en cache pour l'analyse en direct.</li>
+          </ol>
+          <p>Une heure avant la soutenance. Ensuite, ne plus rien pousser sur GitHub.</p></aside></div>
+      <details class="journal" data-journal="preparation" open><summary>Journal en direct</summary><pre></pre></details>
+    </section>
+  </main>
+
+  <!-- ============================================================ sécurité de la console -->
+  <main id="onglet-securite" class="onglet-contenu cache">
+    <section class="carte visible">
+      <header><span class="num">🔒</span><h2>Comment la console est elle-même sécurisée</h2></header>
+      <div class="grille-securite">
+        <div class="mesure"><h3>Boucle locale uniquement</h3><p>Écoute sur <code>127.0.0.1</code>, non configurable. Tout en-tête <code>Host</code> autre que <code>127.0.0.1</code> ou <code>localhost</code> est refusé (protection contre le DNS rebinding).</p></div>
+        <div class="mesure"><h3>Liste blanche d'actions</h3><p>Sept actions nommées, sans aucun paramètre. Aucune commande libre : chaque commande est une liste d'arguments fixe, lancée sans shell.</p></div>
+        <div class="mesure"><h3>Jeton anti-CSRF</h3><p>Jeton aléatoire tiré à chaque démarrage, exigé dans l'en-tête <code>X-Jeton-CSRF</code> de chaque POST, plus contrôle de l'en-tête <code>Origin</code>.</p></div>
+        <div class="mesure"><h3>Une analyse à la fois</h3><p>Un verrou par type d'action : un second clic pendant l'exécution reçoit HTTP 409.</p></div>
+        <div class="mesure"><h3>Aucun secret affiché</h3><p>Gitleaks en <code>--redact</code> ; les valeurs secrètes de <code>.env</code> et la clé factice de la démo sont masquées dans les journaux, les résultats et les rapports.</p></div>
+        <div class="mesure"><h3>Navigateur verrouillé</h3><p>CSP stricte (<code>script-src 'self'</code>, aucun script en ligne), <code>frame-ancestors 'none'</code>, <code>nosniff</code>. Les données sont insérées par <code>textContent</code>, jamais en HTML.</p></div>
+        <div class="mesure"><h3>Analysée comme le reste</h3><p>La console passe Semgrep et Gitleaks dans la même pipeline que le webmail : la security gate s'applique à son code.</p></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
