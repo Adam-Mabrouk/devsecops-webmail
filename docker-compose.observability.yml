@@ -31,6 +31,8 @@ services:
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./observability/prometheus/alert.rules.yml:/etc/prometheus/alert.rules.yml:ro
+      - ./observability/prometheus/experience.rules.yml:/etc/prometheus/experience.rules.yml:ro
+      - ./observability/prometheus/anomalies.rules.yml:/etc/prometheus/anomalies.rules.yml:ro
       - prometheus-data:/prometheus
     ports:
       - "127.0.0.1:9090:9090"
@@ -180,6 +182,20 @@ services:
     ports:
       - "127.0.0.1:3200:3200"
 
+  # Gestion des incidents (phase 10 bis) : Alertmanager -> issue GitHub pour chaque alerte
+  # critical, fermée à la résolution. Jeton GITHUB_TOKEN (Issues en écriture) dans .env
+  # uniquement. Aucun port publié : seul Alertmanager l'appelle, sur webmail-net.
+  incidents-github:
+    <<: *durcissement
+    build: observability/incidents-github
+    image: webmail-devsecops/incidents-github:1.0.0
+    cap_drop: [ALL]
+    read_only: true
+    mem_limit: 64m
+    environment:
+      GITHUB_TOKEN: ${GITHUB_TOKEN:?Définir GITHUB_TOKEN dans .env (Issues en écriture)}
+      GITHUB_DEPOT: Adam-Mabrouk/devsecops-webmail
+
   # --------------------------------------------------------------- Visualisation
   grafana:
     <<: *durcissement
@@ -248,6 +264,36 @@ services:
       - ./load-tests/k6:/scripts:ro
       - ./load-tests/k6/results:/results
       - k6-tmp:/tmp
+    depends_on:
+      - prometheus
+
+  # Parcours synthétique continu (phase 10 bis) : connexion -> boîte -> ouverture d'un e-mail
+  # -> envoi, une fois par minute, avec le compte dédié synthetique@ (load-tests/k6/synthetique.js).
+  # Durée de chaque étape, Apdex et SLO de disponibilité : tableau « Expérience utilisateur ».
+  # Un processus k6 dure 24 h (compteurs cumulatifs), puis Docker le relance (restart).
+  parcours-synthetique:
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [webmail]
+    mem_limit: 256m
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      CIBLE: http://traefik
+      K6_UTILISATEUR: synthetique@${MAIL_DOMAIN:?Définir MAIL_DOMAIN dans .env}
+      K6_MOT_DE_PASSE: ${SYNTHETIQUE_PASSWORD:?Définir SYNTHETIQUE_PASSWORD dans .env}
+      APDEX_T: "0.5"                     # seuil Apdex T (s) par étape
+      K6_OUT: experimental-prometheus-rw
+      K6_PROMETHEUS_RW_SERVER_URL: http://prometheus:9090/api/v1/write
+      K6_FEATURES: native-histograms
+      K6_PROMETHEUS_RW_PUSH_INTERVAL: 15s
+      K6_NO_USAGE_REPORT: "true"
+    # Label parcours="synthetique" et pas de testid : exclu des tableaux des tests de charge.
+    command: ["run", "--quiet", "--summary-mode", "disabled", "--tag", "parcours=synthetique", "/scripts/synthetique.js"]
+    volumes:
+      - ./load-tests/k6:/scripts:ro
     depends_on:
       - prometheus
 

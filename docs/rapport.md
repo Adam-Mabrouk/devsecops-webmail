@@ -32,10 +32,18 @@ flowchart LR
     app -->|logs| alloy[Alloy] --> loki[(Loki)]
     prom & loki & tempo --> graf[Grafana]
     prom --> am[Alertmanager] -->|e-mail| gm
-    gh -->|artefacts| sync[sync_defectdojo.py] --> dd[(DefectDojo)]
+    gh -->|artefacts, toutes les 5 min| sync[defectdojo-sync] --> dd[(DefectDojo)]
     dd --> exp[security-exporter] --> prom
     gh -->|API publique| exp
+    gate2 -->|OK sur main| pub[publication.yml<br/>image signée cosign] --> ghcr[(ghcr.io)]
+    ghcr -->|pull, signature vérifiée| agent[Agent de déploiement] -->|déploie / retour arrière| rc
+    agent -->|annotations| graf
+    synth[Parcours synthétique k6<br/>1 / min] --> tr
+    synth -->|Apdex, SLO| prom
+    am -->|critical| inc[incidents-github] -->|issue ouverte / fermée| gh
 ```
+
+Phase 10 bis : le schéma se referme. La pipeline ne s'arrête plus au rapport DAST : une image **signée** est publiée, puis déployée par un agent qui la vérifie et revient en arrière si les sondes échouent. La production est mesurée du point de vue de l'utilisateur (parcours synthétique), et un incident critique revient dans GitHub sous forme d'issue.
 
 | Couche | Outils (versions épinglées) |
 |---|---|
@@ -46,6 +54,7 @@ flowchart LR
 | Visualisation et alertes | Grafana 13.3.2, Alertmanager v0.35.1 |
 | CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0 (phase 6), OWASP ZAP 2.17.1 (phase 8) |
 | Tests de charge | k6 2.4.0, en conteneur, métriques vers Prometheus par remote write (phase 10) |
+| Livraison continue (phase 10 bis) | ghcr.io, cosign v3.1.6 (signature sans clé, Sigstore), agent Python 3.13.18 + docker CLI 29.10.1 + compose v5.8.0 |
 | Gestion des vulnérabilités | DefectDojo 3.5.400 (PostgreSQL 18.6, Valkey 9.1.2), security-exporter 1.0.0 (Python 3.13.18) (phase 9) |
 
 ## 3. Déroulement par phase
@@ -1073,3 +1082,206 @@ L'hypothèse de la section 8.4 est désormais **mesurée** : le tas grossit avec
 | Tableau Application : le panneau « classes de statut » mesurait encore au niveau du service (503 absents) | Point d'entrée, capture 53 reprise |
 | Check « Trivy » (code scanning) rouge sur la PR : `mailserver/Dockerfile` sans `USER` (DS-0002, high) ni `HEALTHCHECK` (DS-0026) ; l'image de base tourne pourtant sous `greenmail` | `USER 999:999` et `HEALTHCHECK` explicites ; `trivy config` : 0 problème |
 | La capture en direct d'Alertmanager attendait `ForceBruteConnexion`, qui n'arrive qu'en fin de palier (comptage Loki en retard) | Capture déclenchée à l'apparition de l'alerte dans Alertmanager |
+
+### Phase 10 bis — Conformité au cahier des charges
+
+**Objectif.** Relire le cahier des charges phrase par phrase et combler les écarts :
+
+- un **déploiement** continu, et non plus seulement un environnement éphémère dans le runner ;
+- des **tests automatisés** de la plateforme elle-même ;
+- une mesure de l'**expérience utilisateur** ;
+- une **détection d'anomalies** qui ne repose pas uniquement sur des seuils fixes ;
+- une **gestion des incidents** au-delà de l'e-mail ;
+- une **matrice de conformité** ([conformite.md](conformite.md)).
+
+Sept points, un commit intermédiaire chacun. Les points 1 et 2 ont été fusionnés par la PR #11, les points 3 à 7 par la PR #19.
+
+#### 1. Livraison continue : image signée, agent en mode pull, retour arrière automatique
+
+```text
+security.yml (main) ─► deploy-dast.yml ─► publication.yml ─► ghcr.io :SHA + :main (cosign)
+                                                                    │ toutes les 60 s
+                    PC : agent de déploiement ◄──────────────────────┘
+                         cosign verify → compose up roundcube → 6 sondes → OK | retour arrière
+                         → annotation Grafana, métriques, .env (ROUNDCUBE_IMAGE)
+```
+
+- **Une seule image, analysée puis promue.** L'image publiée est l'archive que Trivy a analysée (artefact `image-webmail`). `publication.yml` ne reconstruit rien. Il vérifie que la DAST et l'exécution Sécurité portent sur le même commit de `main`, pousse `:<SHA>` et `:main`, puis signe l'empreinte avec cosign sans clé : le certificat est émis pour l'identité OIDC du workflow de `main`.
+- **Agent en mode pull** (`deploiement/agent.py`). Le dépôt est public : un runner auto-hébergé exécuterait le code des PR de n'importe qui sur le poste. L'agent ne reçoit rien et n'ouvre aucun port. Il lit l'empreinte de `:main`, refuse toute image sans signature valide, puis déploie Roundcube seul (`compose up --no-deps --wait`). Il juge la santé avec les sondes de la supervision : 5 sur 6, dont la dernière. Si elles échouent, il revient à la version précédente et met la version refusée sur liste noire. Chaque déploiement devient une annotation dans Grafana.
+- **Docker via un proxy** sur un réseau interne (création et démarrage autorisés, `exec` et `build` interdits). C'est un risque accepté, documenté dans `docker-compose.deploiement.yml` et dans [conformite.md](conformite.md).
+
+**Résultats** (7 décembre, après la fusion de la PR #11) :
+
+| Heure (UTC) | Événement |
+|---|---|
+| 09:26:56 → 09:33:26 | Sécurité (push sur `main`, `6a6008c`) ✔ en 2 min, puis « Déploiement et DAST » (`workflow_run`) ✔ en 4 min 27 s |
+| 09:33:30 → 09:34:49 | « Publication de l'image » #1, déclenchée automatiquement : image `sha256:811aae32…` poussée et signée (capture 56) |
+| 09:34:47 | Agent : nouvelle empreinte sur `:main` ; 09:34:50 : signature valide (identité `publication.yml@refs/heads/main`) |
+| 09:34:53 → 09:36:11 | Déploiement de `6a6008c` : sondes **6/6**, `.env` mis à jour ; annotation « succes » |
+| 09:36:32 → 09:37:48 | `gh workflow run publication.yml -f variante=demo-cassee` : image dérivée **signée**, mais dont la base de données est injoignable |
+| 09:38:16 → 09:39:52 | Déploiement de la version cassée : sondes **0/6** → **RETOUR ARRIÈRE** automatique |
+| 09:41:13 | Version précédente de nouveau en service, sondes 6/6 ; annotation « retour-arriere » ; alerte `DeploiementAnnule` |
+
+**Du push sur `main` à la production : 9 min 15 s** (09:26:56 → 09:36:11), dont 6 min 30 s d'analyses et de DAST. La signature ne suffit pas : la version cassée était correctement signée, et ce sont les sondes qui l'ont refusée. La version saine a été déployée en **1 min 24 s** après sa détection. La version cassée a été retirée **3 min** après sa détection. Pendant ce temps, `WebmailPageErreur` est partie (issue #12, point 5).
+
+#### 2. Synchronisation DefectDojo automatique
+
+`scripts/sync_defectdojo.py --boucle 300` tourne dans un conteneur (`defectdojo-sync`). Il interroge l'API GitHub toutes les 5 min et importe chaque nouvelle exécution terminée sur `main`. Le CLI `gh` n'est plus nécessaire. Le téléchargement se limite aux artefacts de rapports, et chaque archive est contrôlée (chemins sortant du dossier refusés).
+
+Premier cycle : import des exécutions 47722023223 (Sécurité) et 47722238508 (DAST). Le tableau Sécurité affiche la tuile « Synchronisation automatique » ; l'alerte `SynchronisationDefectDojoEnRetard` se déclenche après 30 min sans vérification.
+
+#### 3. Expérience utilisateur : parcours synthétique, Apdex, SLO 99 %
+
+Un parcours k6 tourne **chaque minute** avec un compte dédié (`synthetique@`) :
+
+1. connexion ;
+2. boîte de réception ;
+3. ouverture de l'e-mail le plus récent ;
+4. envoi d'un e-mail à soi-même, ouvert au parcours suivant.
+
+Pour chaque étape, il mesure la durée, la réussite et une catégorie Apdex :
+
+| Catégorie | Condition (T = 0,5 s) |
+|---|---|
+| satisfait | ≤ T |
+| toléré | ≤ 4 T |
+| frustré | > 4 T, ou échec |
+
+Une étape jamais atteinte compte comme un échec. Ainsi l'Apdex ne remonte pas quand tout casse.
+
+Le **SLI** est la part de parcours complets réussis. Le **SLO** est de 99 % sur 30 jours, soit un budget d'erreur d'environ 432 parcours. Deux alertes multi-fenêtres suivent ce budget :
+
+| Alerte | Consommation | Fenêtres |
+|---|---|---|
+| Critical | 14,4 × | 1 h **et** 5 min |
+| Warning | 6 × | 6 h **et** 30 min |
+
+Au repos, les étapes durent 0,3 à 0,45 s.
+
+**Défaut trouvé par la démonstration** (Apdex vide sur la capture 60 de premier jet, et alerte de budget qui basculait) :
+
+- **Cause.** La sortie remote write de k6 n'envoie que les séries qui ont reçu un échantillon. Les séries « tolere » ou « echec », initialisées à 0 au démarrage, devenaient périmées (stale) au bout de 5 min. Une catégorie absente vidait alors le calcul de l'Apdex. Un nouvel échec faisait renaître la série à N+1 : `increase()` ne le voyait pas, et l'alerte de budget se résolvait puis repartait (issues #13 et #17).
+- **Correctif.** Chaque série reçoit +0 à **chaque** parcours. Les règles comptent 0 pour une catégorie absente. Un test promtool de non-régression a été ajouté ; il échoue sur les anciennes règles.
+
+#### 4. Détection d'anomalies (référence dynamique)
+
+Les seuils fixes de la phase 5 restent. S'y ajoutent (`anomalies.rules.yml`, 9 alertes étiquetées `detection: dynamique | prevision`) :
+
+- **Écart à la normale.** Score z du trafic, de la latence p95 et des connexions échouées. La référence est la moyenne et l'écart-type de l'heure qui précède, **décalée de 15 min** : sans ce décalage, une anomalie de plus de quelques minutes entre dans sa propre référence et le score z retombe (constaté dans les tests). Un plancher d'écart-type évite un z infini sur un trafic parfaitement constant.
+- **Même heure.** Comparaison avec la même heure J-1, et S-1 quand l'historique existe.
+- **Prévision** avec `predict_linear` :
+
+  | Ressource | Tendance | Horizon |
+  |---|---|---|
+  | disque | 6 h | 24 h |
+  | mémoire des conteneurs | 1 h | 2 h |
+  | mémoire de l'hôte | 1 h | 2 h |
+  | tas Java de GreenMail | 30 min | 1 h |
+
+  Chaque prévision ne déclenche qu'au-delà d'un taux d'occupation réel, pour ignorer la montée normale au démarrage.
+
+Tests promtool couvrant :
+
+- un pic (z = 40) ;
+- du bruit qui ne déclenche rien ;
+- un trafic triplé par rapport à J-1 ;
+- une force brute distribuée sur 30 adresses, invisible au seuil par adresse ;
+- un disque qui se remplit ou qui reste stable ;
+- une fuite mémoire ;
+- un tas Java qui se remplit.
+
+#### 5. Gestion des incidents : runbooks, issues GitHub automatiques
+
+- **30 runbooks** (`docs/runbooks/`), un par alerte, avec la même structure : signification, impact, diagnostic (commandes et requêtes), remédiation, après l'incident. Chaque e-mail porte un bouton **« Procédure (runbook) »** (capture 63).
+- **Webhook `incidents-github`.** Alertmanager envoie les alertes critical à un petit service (Python standard, sans port publié, jeton dans `.env` uniquement) :
+  - il ouvre une issue avec les étiquettes `incident`, `critical` et le domaine, le résumé, le lien vers le runbook et vers la règle ;
+  - à la résolution, il la commente (durée) puis la ferme.
+  L'empreinte de l'alerte est écrite dans l'issue : pas de doublon quand Alertmanager renvoie l'alerte, et aucun état à conserver.
+
+**Démonstration : Roundcube arrêté à 09:41:32, relancé à 09:44:12** (chronologie du webhook) :
+
+| Issue | Alerte | Ouverte | Fermée |
+|---|---|---|---|
+| #12 | `WebmailPageErreur` (pendant la version cassée du point 1) | 09:40:47 | 09:48:46 |
+| #13 | `BudgetErreurConsommationRapide` | 09:43:18 | 09:44:19 |
+| #14 | `TraefikAucunServeurSain` | 09:43:21 | 09:47:20 |
+| #15 | `ConteneurArrete` | 09:43:46 | 09:44:45 |
+| #16 | `WebmailIndisponible` | 09:44:01 | 09:49:00 (5 min 15 s, capture 64) |
+| #17 | `BudgetErreurConsommationRapide` (série périmée, voir le point 3) | 09:48:19 | 09:49:18 |
+| #18 | `TauxErreurs5xxEleve` (inhibition levée, effet de traîne, phase 10 § 9.4) | 09:49:06 | 09:50:05 |
+
+Toutes les issues se sont fermées sans intervention. Les e-mails sont partis en parallèle : l'issue est un second canal, qui ne dépend pas du serveur mail surveillé.
+
+#### 6. Job « Tests » obligatoire
+
+Nouveau job de `security.yml`, check obligatoire de `main` comme la security gate (2 min 19 s) :
+
+| Contrôle | Contenu |
+|---|---|
+| pytest (47 tests) | Gate (sévérités, seuils, secret, rapport manquant) ; agent (décision de santé, cycle simulé : succès, retour arrière, signature refusée) ; webhook (ouverture, doublon, fermeture) ; synchronisation (archive piégée refusée) ; cohérence : chaque alerte a son runbook et les annotations de l'e-mail, les JSON des tableaux sont identiques au générateur, les images sont épinglées |
+| promtool | `check rules` + `test rules` des 3 fichiers |
+| amtool | Configuration + routage (critical → issue + e-mail, info → aucun) |
+| Semgrep | `--test` des règles maison |
+| Test fonctionnel (3 tests) | Pile démarrée dans le runner ; en-têtes de sécurité, mot de passe refusé, connexion, **envoi, réception vérifiée par IMAP**, lecture, déconnexion |
+
+Les tests ont aussitôt trouvé un défaut dans l'agent : les chemins par défaut étaient figés à l'import, ce qui empêchait de les rediriger. Le premier passage en CI a fait remonter une alerte Semgrep (`use-defused-xml-parse`) dans le script de résumé JUnit. Corrigée, sans exception.
+
+#### 7. Matrice de conformité
+
+[conformite.md](conformite.md) associe chacune des 40 exigences à ses preuves et à ses captures : 7 objectifs, 3 blocs, 12 besoins, 10 étapes du scénario et 8 livrables. **Restent non couverts ou partiels :**
+
+- le scénario de bout en bout avec une faille dans le **code** PHP détectée par SAST (phase 11) ;
+- la présentation (livrable 8) ;
+- la relecture finale de la documentation (phase 12) ;
+- les captures réservées aux utilisateurs connectés ;
+- un SLO encore jeune.
+
+#### Captures
+
+![Publication de l'image](captures/56-github-publication.png)
+*Capture 56 — « Publication de l'image » #1, déclenchée par `workflow_run` après la DAST sur `main` (commit `6a6008c`) : un job, 1 min 19 s.*
+
+![Paquet ghcr.io](captures/57-ghcr-paquet.png)
+*Capture 57 — Paquet public `webmail-roundcube` sur ghcr.io : étiquette `6a6008c…` (image saine), `6a6008c…-demo-cassee` + `main` (la démonstration de retour arrière a déplacé `main` ; l'agent garde cette empreinte en liste noire), et les signatures cosign (`sha256-….sig`).*
+
+![Rangée Livraison continue](captures/58-dashboard-application-livraison.png)
+*Capture 58 — Tableau Application, rangée « Livraison continue » : commit en service (`6a6008c…`), 1 déploiement réussi et 1 retour arrière sur la période, dernière lecture du registre il y a 1 min.*
+
+![Annotations de déploiement](captures/59-dashboard-application-disponibilite-annotations.png)
+*Capture 59 — Sondes du tableau Application avec les annotations de déploiement (violet) : déploiement réussi à 10:35 (heure locale), version cassée de 10:38 à 10:41 (la sonde de contenu passe au rouge, puis le retour arrière), et la panne provoquée (Roundcube arrêté) de 10:41 à 10:44.*
+
+![Expérience utilisateur](captures/60-dashboard-experience-utilisateur.png)
+*Capture 60 — Tableau « Expérience utilisateur » : la panne fait chuter l'Apdex sur 1 h à 0,79 et consomme le budget (jusqu'à 74× sur 5 min). Le SLI « 30 jours » (84 %) et le budget négatif ne couvrent encore que quelques heures, pannes de démonstration comprises (voir conformite.md).*
+
+![Anomalies](captures/61-dashboard-application-anomalies.png)
+*Capture 61 — Référence dynamique : trafic face à « normale ± 3σ » (bande qui se construit avec l'historique, la pile venant de redémarrer) et scores z ; le pic de latence de la panne atteint z = 157.*
+
+![Prévision de saturation](captures/62-dashboard-infrastructure-prevision.png)
+*Capture 62 — Projections `predict_linear` : espace disque à 24 h (stable, ~920 Gio libres), mémoire des conteneurs à 2 h rapportée à la limite. Seuls les conteneurs démarrés depuis plus d'une heure sont projetés : juste après le redémarrage de la pile (10:28), la tendance contient la montée de démarrage (pointe à gauche). GreenMail (mailserver) est projeté vers 96 % de sa limite : son tas Java est réservé d'emblée (`-Xms640m`).*
+
+![E-mail avec runbook](captures/63-mail-alerte-runbook.png)
+*Capture 63 — E-mail `[ALERTE CRITICAL] Webmail indisponible` dans la boîte `alertes@`, avec le bouton « Procédure (runbook) » à côté du lien vers Grafana.*
+
+![Issue d'incident](captures/64-github-issue-incident.png)
+*Capture 64 — Issue #16 ouverte par Alertmanager : description, runbook, tableau de bord, règle, étiquettes ; commentaire de résolution (5 min 15 s) et fermeture automatique.*
+
+![Issues d'incident](captures/65-github-issues-incidents.png)
+*Capture 65 — Les 7 issues `incident` de la démonstration, toutes fermées automatiquement.*
+
+![Job Tests](captures/66-github-job-tests.png)
+*Capture 66 — Exécution de `security.yml` sur la PR #19 avec le job « Tests » vert, à côté des analyses et de la security gate.*
+
+![Protection de main](captures/67-github-protection-main.png)
+*Capture 67 — Protection de `main` : checks obligatoires « Security gate (politique de blocage) » et « Tests » (reconstitution à partir de l'API : page réservée au propriétaire).*
+
+#### Difficultés
+
+| Problème | Correction |
+|---|---|
+| `workflow file issue` sur `main` : les `\n` d'un `printf` et des continuations de ligne avaient été transformés en vrais retours à la ligne en écrivant le YAML | Fichiers réécrits, validés par `actionlint` (commit 52aae5c) |
+| Apdex vide et alerte de budget qui bascule : séries k6 périmées entre deux échantillons | +0 à chaque parcours, règles robustes, test de non-régression |
+| Score z qui ne dépassait jamais 3 : l'anomalie entrait dans sa propre référence | Référence `[1h] offset 15m` |
+| Tests promtool : séries espacées de 5 min « disparaissant » entre deux échantillons (fenêtre de recherche de 5 min ouverte à gauche) | Séries à 1 min |
+| Valeurs d'alertes non déterministes en test : deux groupes de règles sont évalués en parallèle | Enregistrements et alertes qui les lisent dans le même groupe |
+| Projection mémoire illisible (pics à 6 000 %, Roundcube à 931 % une heure après son redémarrage) | Tableau : axe borné à 200 % et projection réservée aux conteneurs démarrés depuis plus d'une heure ; alertes conditionnées à un usage réel (> 60 % de la limite) |
+| Check « Semgrep OSS » rouge sur la PR #19 (`use-defused-xml-parse`) | Résumé JUnit lu sans analyseur XML |

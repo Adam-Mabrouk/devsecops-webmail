@@ -1,0 +1,240 @@
+# Détection d'anomalies par référence dynamique (phase 10 bis), EN PLUS des seuils fixes
+# d'alert.rules.yml (CPU > 80 %, latence p95 > 1 s, 5xx > 5 %…).
+#
+# Un seuil fixe ne voit ni ce qui est anormal pour CETTE application à CE moment (un trafic
+# multiplié par 10 reste sous tout seuil raisonnable), ni ce qui va casser (un disque qui se
+# remplit). Trois techniques :
+#
+#  1. Écart à la normale récente (score z) : z = (valeur - moyenne sur 1 h) / écart-type sur 1 h.
+#     |z| > 3 : valeur hors de l'intervalle qui contient ~99,7 % des valeurs d'une loi normale.
+#     La référence est l'heure qui PRÉCÈDE les 15 dernières minutes (offset 15m) : calculée sur
+#     l'heure qui finit maintenant, un pic entrait dans sa propre moyenne et son propre écart-type,
+#     et le score z retombait sous 3 en ~5 min, avant la fin du délai « for » (constaté en test).
+#     Une anomalie qui dure plus de ~15 min devient la nouvelle normale de cette règle : la
+#     comparaison avec la même heure (2) et les seuils fixes prennent alors le relais.
+#     Garde-fous : un plancher d'écart-type (clamp_min : 0,1 req/s, 20 ms, 0,01 échec/s ; sur un
+#     trafic régulier, l'écart-type tend vers 0 et le moindre bruit donnerait un z énorme, voire
+#     infini), un écart absolu minimal et un délai « for ».
+#  2. Comparaison avec la même heure : hier (offset 1d) et, quand l'historique existe, la semaine
+#     dernière (offset 1w) ; capte ce qui est normal à 10 h mais pas à 3 h du matin.
+#  3. Projection linéaire (predict_linear) sur la tendance récente : disque, mémoire des
+#     conteneurs et de l'hôte, tas Java de GreenMail ; alerte AVANT la saturation.
+#
+# Les enregistrements et les alertes qui les lisent sont dans le MÊME groupe : un groupe est
+# évalué dans l'ordre (deux groupes tournent en parallèle). Tests : tests/anomalies.rules.test.yml.
+
+groups:
+  # ------------------------------------------------------------------ trafic et latence
+  - name: anomalies-trafic
+    rules:
+      # Séries de base (5 min) : point d'entrée de Traefik (503 de Traefik compris), latence p95.
+      - record: traefik:requetes:rate5m
+        expr: sum(rate(traefik_entrypoint_requests_total{entrypoint="web"}[5m]))
+      - record: traefik:latence_p95:5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(traefik_service_request_duration_seconds_bucket{service="roundcube@file"}[5m])))
+
+      # Référence dynamique : moyenne et écart-type sur l'heure qui précède les 15 dernières
+      # minutes (voir en-tête), puis score z.
+      - record: traefik:requetes:moyenne1h
+        expr: avg_over_time(traefik:requetes:rate5m[1h] offset 15m)
+      - record: traefik:requetes:ecart_type1h
+        expr: stddev_over_time(traefik:requetes:rate5m[1h] offset 15m)
+      - record: traefik:requetes:score_z1h
+        expr: (traefik:requetes:rate5m - traefik:requetes:moyenne1h) / clamp_min(traefik:requetes:ecart_type1h, 0.1)
+      - record: traefik:latence_p95:moyenne1h
+        expr: avg_over_time(traefik:latence_p95:5m[1h] offset 15m)
+      - record: traefik:latence_p95:ecart_type1h
+        expr: stddev_over_time(traefik:latence_p95:5m[1h] offset 15m)
+      - record: traefik:latence_p95:score_z1h
+        expr: (traefik:latence_p95:5m - traefik:latence_p95:moyenne1h) / clamp_min(traefik:latence_p95:ecart_type1h, 0.02)
+
+      # Même heure : moyenne d'hier et de la semaine dernière, ou hier seul tant que l'historique
+      # d'une semaine n'existe pas (rétention Prometheus : 15 jours).
+      - record: traefik:requetes:rate5m_meme_heure
+        expr: >-
+          (traefik:requetes:rate5m offset 1d + traefik:requetes:rate5m offset 1w) / 2
+            or traefik:requetes:rate5m offset 1d
+
+      - alert: TraficAnormal
+        # Pic ou chute brutale du trafic par rapport à la dernière heure : attaque, robot, test de
+        # charge oublié, ou au contraire utilisateurs qui n'arrivent plus jusqu'au webmail.
+        expr: >-
+          abs(traefik:requetes:score_z1h) > 3
+            and abs(traefik:requetes:rate5m - traefik:requetes:moyenne1h) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          domaine: application
+          service: webmail
+          detection: dynamique
+        annotations:
+          titre: Trafic anormal (écart à la dernière heure)
+          resume: "Le trafic s'écarte de {{ $value | printf \"%.1f\" }} écarts-types de sa moyenne sur 1 h (seuil : 3)."
+          description: >-
+            Trafic inhabituel par rapport à la normale récente, sans franchir de seuil fixe. Hausse : robot,
+            scan, attaque ou test de charge (tableau Sécurité, logs d'accès Traefik). Baisse : utilisateurs
+            bloqués en amont (réseau, DNS, Traefik).
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
+      - alert: LatenceAnormale
+        # Latence qui dérive bien au-delà de sa normale récente, même sous le seuil fixe de 1 s.
+        expr: >-
+          traefik:latence_p95:score_z1h > 3
+            and traefik:latence_p95:5m > 2 * traefik:latence_p95:moyenne1h
+            and traefik:latence_p95:5m > 0.3
+        for: 5m
+        labels:
+          severity: warning
+          domaine: application
+          service: roundcube
+          detection: dynamique
+        annotations:
+          titre: Latence anormale (écart à la dernière heure)
+          resume: "La latence p95 s'écarte de {{ $value | printf \"%.1f\" }} écarts-types de sa moyenne sur 1 h (plus du double de la normale)."
+          description: >-
+            Dégradation progressive, avant d'atteindre le seuil fixe (LatenceP95Elevee, 1 s). Comparer avec
+            le trafic, la base et le serveur mail (tableau Infrastructure) et ouvrir une trace lente dans Tempo.
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
+      - alert: TraficInhabituelPourLHeure
+        # Trafic 3 fois supérieur, ou 3 fois inférieur, à celui de la même heure (hier / semaine passée).
+        expr: >-
+          (traefik:requetes:rate5m > 3 * traefik:requetes:rate5m_meme_heure and traefik:requetes:rate5m > 1)
+            or
+          (traefik:requetes:rate5m < traefik:requetes:rate5m_meme_heure / 3 and traefik:requetes:rate5m_meme_heure > 1)
+        for: 15m
+        labels:
+          severity: warning
+          domaine: application
+          service: webmail
+          detection: dynamique
+        annotations:
+          titre: Trafic inhabituel pour cette heure
+          resume: "{{ $value | printf \"%.2f\" }} requêtes/s, contre une moyenne habituelle à la même heure 3 fois différente."
+          description: >-
+            Comparaison avec la même heure hier (et la semaine dernière si disponible) : capte un trafic
+            normal en journée mais anormal la nuit, ou une baisse d'usage inexpliquée.
+          dashboard: http://127.0.0.1:3000/d/dsw-application
+
+  # ------------------------------------------------------------------ sécurité
+  - name: anomalies-securite
+    rules:
+      # Connexions échouées, toutes adresses confondues (logs Roundcube, Alloy).
+      - record: roundcube:connexions_echouees:rate5m
+        expr: sum(rate(loki_process_custom_roundcube_logins_total{service="roundcube", result="failure"}[5m]))
+      - record: roundcube:connexions_echouees:moyenne1h
+        expr: avg_over_time(roundcube:connexions_echouees:rate5m[1h] offset 15m)
+      - record: roundcube:connexions_echouees:ecart_type1h
+        expr: stddev_over_time(roundcube:connexions_echouees:rate5m[1h] offset 15m)
+      - record: roundcube:connexions_echouees:score_z1h
+        expr: >-
+          (roundcube:connexions_echouees:rate5m - roundcube:connexions_echouees:moyenne1h)
+            / clamp_min(roundcube:connexions_echouees:ecart_type1h, 0.01)
+
+      - alert: ConnexionsEchoueesAnormales
+        # Complète ForceBruteConnexion (seuil fixe PAR adresse IP) : une attaque distribuée (beaucoup
+        # d'adresses, peu d'essais chacune) passe sous le seuil par IP, pas sous celui-ci.
+        expr: >-
+          roundcube:connexions_echouees:score_z1h > 3
+            and roundcube:connexions_echouees:rate5m > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          domaine: securite
+          service: roundcube
+          detection: dynamique
+        annotations:
+          titre: Échecs de connexion anormaux (toutes adresses)
+          resume: "Les connexions échouées s'écartent de {{ $value | printf \"%.1f\" }} écarts-types de leur moyenne sur 1 h."
+          description: >-
+            Hausse des échecs de connexion sans adresse IP dominante : force brute distribuée ou bourrage
+            d'identifiants (credential stuffing). Voir les comptes visés dans le tableau Sécurité.
+          dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+  # ------------------------------------------------------------------ prévision de saturation
+  - name: anomalies-prevision
+    rules:
+      - alert: DisqueBientotPlein
+        # Tendance des 6 dernières heures prolongée de 24 h : disque des données Docker (/var/lib,
+        # même série que le tableau Infrastructure).
+        expr: >-
+          predict_linear(node_filesystem_avail_bytes{mountpoint="/var/lib"}[6h], 24 * 3600) < 0
+            and node_filesystem_avail_bytes{mountpoint="/var/lib"} / node_filesystem_size_bytes{mountpoint="/var/lib"} < 0.5
+        for: 30m
+        labels:
+          severity: warning
+          domaine: infrastructure
+          service: hote
+          detection: prevision
+        annotations:
+          titre: Disque plein d'ici 24 h (prévision)
+          resume: "À ce rythme, le disque {{ $labels.mountpoint }} sera plein dans moins de 24 h."
+          description: >-
+            Projection linéaire de l'espace libre sur les 6 dernières heures. Causes probables : journaux,
+            images Docker, rapports de sécurité, données Prometheus / Loki. docker system df pour le détail.
+          dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+      - alert: MemoireConteneurSaturationPrevue
+        # Fuite mémoire : la tendance de la dernière heure atteint la limite (mem_limit) dans les 2 h.
+        # Seulement au-delà de 60 % de la limite, pour ignorer les montées normales au démarrage.
+        expr: >-
+          max by (container_label_com_docker_compose_service)
+            (predict_linear(container_memory_working_set_bytes{container_label_com_docker_compose_service!=""}[1h], 2 * 3600))
+          > max by (container_label_com_docker_compose_service)
+              (container_spec_memory_limit_bytes{container_label_com_docker_compose_service!=""} > 0)
+          and
+          max by (container_label_com_docker_compose_service) (container_memory_working_set_bytes{container_label_com_docker_compose_service!=""})
+          > 0.6 * max by (container_label_com_docker_compose_service)
+              (container_spec_memory_limit_bytes{container_label_com_docker_compose_service!=""} > 0)
+        for: 15m
+        labels:
+          severity: warning
+          domaine: infrastructure
+          detection: prevision
+        annotations:
+          titre: Mémoire d'un conteneur saturée d'ici 2 h (prévision)
+          resume: "À ce rythme, « {{ $labels.container_label_com_docker_compose_service }} » atteindra sa limite mémoire dans moins de 2 h."
+          description: >-
+            Croissance régulière de la mémoire (fuite, cache sans limite). Le noyau tuera le processus (OOM)
+            à la limite. Redémarrer le conteneur pour gagner du temps, puis chercher la cause.
+          dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+      - alert: MemoireHoteSaturationPrevue
+        expr: >-
+          predict_linear(node_memory_MemAvailable_bytes[1h], 2 * 3600) < 0
+            and node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.3
+        for: 15m
+        labels:
+          severity: warning
+          domaine: infrastructure
+          service: hote
+          detection: prevision
+        annotations:
+          titre: Mémoire de l'hôte épuisée d'ici 2 h (prévision)
+          resume: "À ce rythme, la mémoire disponible de la machine Docker sera épuisée dans moins de 2 h."
+          description: >-
+            Projection linéaire de la mémoire disponible sur 1 h. Identifier le conteneur qui grossit (tableau
+            Infrastructure, mémoire par conteneur).
+          dashboard: http://127.0.0.1:3000/d/dsw-infrastructure
+
+      - alert: TasJavaGreenMailSaturationPrevu
+        # GreenMail garde tous les e-mails en mémoire (phase 10) : son tas grossit avec la boîte.
+        # La tendance des 30 dernières minutes atteint le maximum (-Xmx) dans l'heure.
+        expr: >-
+          predict_linear(jvm_memory_used_bytes{job="greenmail-jvm", area="heap"}[30m], 3600)
+            > on (instance) jvm_memory_max_bytes{job="greenmail-jvm", area="heap"}
+          and on (instance)
+          jvm_memory_used_bytes{job="greenmail-jvm", area="heap"} > on (instance) 0.5 * jvm_memory_max_bytes{job="greenmail-jvm", area="heap"}
+        for: 10m
+        labels:
+          severity: warning
+          domaine: infrastructure
+          service: mailserver
+          detection: prevision
+        annotations:
+          titre: Tas Java de GreenMail saturé d'ici 1 h (prévision)
+          resume: "À ce rythme, le tas Java de GreenMail atteindra son maximum dans moins d'une heure."
+          description: >-
+            GreenMail garde les e-mails en mémoire ; tas plein = OutOfMemoryError puis plus d'IMAP (phase 10).
+            Alléger les boîtes (scripts/test_charge.py alleger_boite) ou redémarrer mailserver (e-mails perdus).
+          dashboard: http://127.0.0.1:3000/d/dsw-infrastructure

@@ -582,3 +582,104 @@ Avant chaque profil : veille de Windows bloquée, boîte de test vidée par lots
 - `scripts/verifier_inhibition.py` : test de l'inhibition par l'API d'Alertmanager (alertes synthétiques `verification="inhibition"`, expirées à la fin).
 - Vérifications : `promtool test rules` ; `amtool check-config` et `amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml alertname=ImapEnEchecRecent` (→ `aucun`).
 - `scripts/captures.py` : `--seulement alerting-direct` (51, 52, pendant l'effondrement), `--seulement alerting-apres` (53 à 55).
+
+## Phase 10 bis — Conformité au cahier des charges
+
+### Démarrage
+
+```powershell
+docker compose -f docker-compose.app.yml up -d --wait
+docker compose -f docker-compose.observability.yml up -d --build --wait     # + parcours-synthetique, incidents-github
+docker compose -f docker-compose.security.yml up -d --build --wait          # + defectdojo-sync
+docker compose -f docker-compose.deploiement.yml up -d --build --wait       # agent de déploiement
+```
+
+Variables `.env` ajoutées (modèle dans `.env.example`) :
+
+| Variable | Rôle |
+|---|---|
+| `ROUNDCUBE_IMAGE` | Image Roundcube en service, écrite par l'agent après chaque déploiement réussi (vide = image locale `webmail-roundcube:local`) |
+| `GHCR_UTILISATEUR`, `GHCR_JETON` | Facultatifs : lecture du registre si le paquet devient privé |
+| `GITHUB_TOKEN` | Jeton GitHub **local uniquement** : `defectdojo-sync` (Actions en lecture) et `incidents-github` (Issues en lecture/écriture). Recommandé : jeton à granularité fine, limité à ce dépôt |
+| `SYNTHETIQUE_PASSWORD` | Mot de passe du compte `synthetique@` (parcours synthétique) |
+
+### 1. Livraison continue
+
+- `.github/workflows/security.yml` : sur `main` uniquement, l'image analysée par Trivy est conservée 3 jours (artefact `image-webmail`, `docker save`) ; labels OCI `source`, `revision`, `title`, `description`.
+- `.github/workflows/deploy-dast.yml` : la gate DAST écrit `commit-teste.env` (`COMMIT`, `RUN_SECURITE`), artefact `commit-teste`.
+- `.github/workflows/publication.yml` (« Publication de l'image ») :
+  - Déclencheurs : `workflow_run` sur « Déploiement et DAST » réussi sur `main`, ou `workflow_dispatch` (variante `normale` ou `demo-cassee`).
+  - Vérifications : la DAST a été lancée par un `workflow_run`, et l'exécution Sécurité est sur `main`, réussie, pour le même commit.
+  - Étapes : `docker load` de l'image, puis `docker push` en `:<SHA>` et `:main`, puis `cosign sign` sur l'empreinte et `cosign verify` (identité `publication.yml@refs/heads/main`, émetteur `token.actions.githubusercontent.com`).
+  - Permissions : `packages: write`, `id-token: write`.
+- `deploiement/agent.py`, image `deploiement/Dockerfile` (docker CLI, compose et cosign copiés depuis des images épinglées ; utilisateur 65534), `docker-compose.deploiement.yml` :
+  - L'agent lit toutes les 60 s l'empreinte de `ghcr.io/adam-mabrouk/devsecops-webmail/webmail-roundcube:main`, puis vérifie sa signature avec cosign.
+  - Il déploie avec `docker compose -p webmail-app up -d --no-deps --no-build --pull never --wait roundcube`, en passant `ROUNDCUBE_IMAGE=<dépôt>@<empreinte>`.
+  - Il attend 20 s, puis lance 6 sondes blackbox (`http_webmail_contenu` et `http_2xx`) espacées de 10 s. Seuil : 5 sondes sur 6 **et** la dernière réussie, sinon retour arrière vers l'image précédente.
+  - Il crée une annotation Grafana (étiquettes `deploiement` + `succes` ou `retour-arriere`), conserve son état dans le volume `deploiement-etat` (versions refusées) et expose ses métriques sur `:9130`.
+  - Accès Docker via `tecnativa/docker-socket-proxy` sur le réseau `deploiement-interne` (`internal: true`), `POST=1`, `EXEC=0`, `BUILD=0`.
+- `docker-compose.app.yml` : `roundcube.image: ${ROUNDCUBE_IMAGE:-webmail-roundcube:local}`.
+- `deploiement/demo-cassee/` (`DEMO VULNERABLE`) : image dérivée dont la base de données est injoignable, pour démontrer le retour arrière (`gh workflow run publication.yml -f variante=demo-cassee`).
+- Alertes : `DeploiementAnnule`, `SignatureImageRefusee` (critical), `AgentDeploiementInjoignable`. Tableau Application : rangée « Livraison continue » ; annotations violettes sur tous les tableaux.
+
+### 2. Synchronisation DefectDojo automatique
+
+- `scripts/sync_defectdojo.py --boucle 300 --port-metriques 9121` :
+  - Il interroge l'API REST GitHub (jeton `GITHUB_TOKEN`, sinon `gh auth token`) et importe chaque nouvelle exécution terminée sur `main` de `security.yml` et `deploy-dast.yml`.
+  - Il ne télécharge que les artefacts de rapports. La redirection de téléchargement est suivie sans l'en-tête d'authentification, et chaque archive est vérifiée contre les chemins sortant du dossier.
+  - Métriques : `defectdojo_sync_total{resultat}`, `defectdojo_sync_*_timestamp_seconds`.
+- `security/defectdojo-sync/` (Dockerfile, dépendances épinglées), service `defectdojo-sync` de `docker-compose.security.yml` (volume `defectdojo_sync`). Alerte `SynchronisationDefectDojoEnRetard` (aucune vérification depuis 30 min).
+
+### 3. Expérience utilisateur
+
+- `load-tests/k6/synthetique.js`, service `parcours-synthetique` de `docker-compose.observability.yml` :
+  - Exécution : un parcours par minute (`constant-arrival-rate`). Le processus dure 24 h, puis Docker le relance. Compte `synthetique@` (ajouté aux utilisateurs GreenMail).
+  - Étapes : connexion, boîte, ouverture du plus récent, envoi à soi-même ; puis suppression du message lu et déconnexion.
+  - Métriques : `k6_synthetique_etape_duree_seconds` (histogramme natif), `k6_synthetique_etape_total{etape,resultat}`, `k6_synthetique_parcours_total{resultat}`, `k6_synthetique_apdex_total{etape,categorie}` ; toutes les séries reçoivent +0 à chaque parcours (sinon elles deviennent « stale »).
+- `observability/prometheus/experience.rules.yml` (un seul groupe : enregistrements puis alertes) :
+  - Enregistrements : SLI sur 5 min à 30 j, taux de consommation du budget, budget restant, Apdex (T = 0,5 s) global et par étape.
+  - Alertes : `BudgetErreurConsommationRapide` (14,4× sur 1 h et 5 min, critical), `BudgetErreurConsommationLente` (6× sur 6 h et 30 min), `ApdexDegrade` (< 0,70), `ParcoursSynthetiqueAbsent`.
+- Tableau « Expérience utilisateur » (`dsw-experience`, généré).
+
+### 4. Détection d'anomalies
+
+`observability/prometheus/anomalies.rules.yml` (étiquette `detection: dynamique` ou `prevision`) :
+- Trafic et latence p95 : moyenne et écart-type sur `[1h] offset 15m`, score z (planchers d'écart-type 0,1 req/s et 0,02 s). Alertes `TraficAnormal` et `LatenceAnormale`.
+- Même heure : `offset 1d`, moyenné avec `offset 1w` quand il existe. Alerte `TraficInhabituelPourLHeure` (× 3 ou ÷ 3).
+- Connexions échouées toutes adresses confondues : `ConnexionsEchoueesAnormales` (force brute distribuée).
+- `predict_linear` :
+  - `DisqueBientotPlein` (tendance 6 h, à 24 h) ;
+  - `MemoireConteneurSaturationPrevue` (tendance 1 h, à 2 h, usage > 60 %) ;
+  - `MemoireHoteSaturationPrevue` ;
+  - `TasJavaGreenMailSaturationPrevu` (tendance 30 min, à 1 h).
+- Tableaux : rangée « Détection d'anomalies » (Application), rangée « Prévision de saturation » (Infrastructure ; axe borné à 200 %, projection mémoire limitée aux conteneurs démarrés depuis plus d'une heure).
+
+### 5. Gestion des incidents
+
+- `docs/runbooks/` : une procédure par alerte (30) et un index. Le test `tests/test_supervision.py` vérifie que chaque alerte a son runbook, et inversement.
+- `observability/alertmanager/templates/mail.tmpl` : modèle `mail.runbook` (lien `…/blob/main/docs/runbooks/<alerte>.md`), ligne « Procédure » (texte) et bouton « Procédure (runbook) » (HTML).
+- `observability/incidents-github/webhook.py`, service `incidents-github` (aucun port publié, lecture seule, 64 Mio) :
+  - `POST /alertmanager` : pour chaque alerte critical, ouvre une issue (étiquettes `incident`, `critical` et domaine), avec le résumé, la description, le runbook et l'empreinte de l'alerte en commentaire HTML.
+  - À la résolution, il commente (heure, durée) puis ferme l'issue (`completed`).
+  - Pas de doublon : il cherche les issues ouvertes qui portent la même empreinte.
+  - `GET /metrics` : `incidents_github_total{action}`.
+- `alertmanager.yml` : première route `severity="critical"` → récepteur `incidents-github` (`continue: true`, `group_wait: 45s`, `send_resolved: true`).
+
+### 6. Tests automatisés (job « Tests », check obligatoire)
+
+| Étape | Contenu |
+|---|---|
+| pytest (`tests/`, `tests/requirements.txt`) | `security_gate.py` (sévérités, seuils, secret, rapport manquant), `agent.py` (décision de santé, `.env`, cycle complet simulé : succès, retour arrière + liste noire, signature refusée), `webhook.py` (ouverture, doublon, fermeture, warning ignorée), `sync_defectdojo.py` (artefacts autorisés, archive piégée), `test_charge.py`, cohérence alertes ↔ runbooks ↔ modèle d'e-mail, tableaux JSON identiques au générateur, images épinglées |
+| promtool | `check rules` + `test rules` pour `alert`, `experience` et `anomalies` |
+| amtool | `check-config` + 3 cas de routage (critical → issues + e-mail, warning → e-mail, info → aucun) |
+| Semgrep | `semgrep scan --test` des règles maison (déplacé depuis le job SAST) |
+| Test fonctionnel (`tests/fonctionnel/test_webmail.py`) | Pile applicative démarrée dans le runner (`env_ephemere.sh`) ; page de connexion et en-têtes de sécurité, mot de passe refusé, connexion, envoi, réception vérifiée par IMAP, lecture dans Roundcube, déconnexion |
+
+Résumé JUnit dans le Job Summary (`tests/resume_junit.py`), artefact `resultats-tests`. En local : `python -m pytest tests` (le test fonctionnel s'exécute si `WEBMAIL_URL`, `WEBMAIL_UTILISATEUR` et `WEBMAIL_MOT_DE_PASSE` sont définis).
+
+Protection de `main` : checks obligatoires « Security gate (politique de blocage) » **et** « Tests » (`gh api -X PUT repos/{owner}/{repo}/branches/main/protection`).
+
+### Captures
+
+- `scripts/captures.py --seulement livraison,experience,anomalies,mail-runbook --depuis <ms> --jusqua <ms>` : captures 58 à 63.
+- `scripts/captures_github.py --phase10bis <exécution de publication.yml> --issue <n> [--run-tests <exécution>]` : captures 56, 57, 64, 65, 66.

@@ -50,12 +50,13 @@ services:
         -XX:+UseG1GC
       # On remplace les options par défaut de l'image, qui désactivent l'authentification.
       # greenmail.users.login=email : on se connecte avec l'adresse complète.
-      # Deux comptes : l'utilisateur de test et la boîte alertes@ qui reçoit les e-mails d'Alertmanager.
+      # Trois comptes : l'utilisateur de test (tests de charge), la boîte alertes@ qui reçoit les
+      # e-mails d'Alertmanager, et synthetique@ (parcours synthétique continu, phase 10 bis).
       GREENMAIL_OPTS: >-
         -Dgreenmail.setup.test.smtp
         -Dgreenmail.setup.test.imap
         -Dgreenmail.hostname=0.0.0.0
-        -Dgreenmail.users=${TEST_USER_LOGIN:?Définir TEST_USER_LOGIN dans .env}:${TEST_USER_PASSWORD:?Définir TEST_USER_PASSWORD dans .env}@${MAIL_DOMAIN:?Définir MAIL_DOMAIN dans .env},alertes:${ALERT_MAILBOX_PASSWORD:?Définir ALERT_MAILBOX_PASSWORD dans .env}@${MAIL_DOMAIN}
+        -Dgreenmail.users=${TEST_USER_LOGIN:?Définir TEST_USER_LOGIN dans .env}:${TEST_USER_PASSWORD:?Définir TEST_USER_PASSWORD dans .env}@${MAIL_DOMAIN:?Définir MAIL_DOMAIN dans .env},alertes:${ALERT_MAILBOX_PASSWORD:?Définir ALERT_MAILBOX_PASSWORD dans .env}@${MAIL_DOMAIN},synthetique:${SYNTHETIQUE_PASSWORD:?Définir SYNTHETIQUE_PASSWORD dans .env}@${MAIL_DOMAIN}
         -Dgreenmail.users.login=email
     ports:
       # Publiés sur la boucle locale uniquement, pour les tests depuis l'hôte.

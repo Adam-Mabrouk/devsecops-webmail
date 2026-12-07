@@ -1,0 +1,3 @@
+# Dépendances des tests (job « Tests » de .github/workflows/security.yml), versions épinglées.
+pytest==9.2.0
+pyyaml==6.0.3

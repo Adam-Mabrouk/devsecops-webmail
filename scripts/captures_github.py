@@ -21,6 +21,15 @@ Phase 8 (option --dast <id d'exécution de deploy-dast.yml>), seules captures pr
   27-github-dast-execution.png      Exécution « Déploiement et DAST » : jobs, annotations, artefacts
   28-github-dast-job-summary.png    Job Summary de la gate DAST (reconstitution, artefact security-gate-dast)
 
+Phase 10 bis (option --phase10bis), vraies pages publiques :
+  56-github-publication.png         Exécution « Publication de l'image » (workflow_run après la DAST)
+  57-ghcr-paquet.png                Paquet ghcr.io de l'image (étiquettes SHA, main, signatures)
+  64-github-issue-incident.png      Issue ouverte par Alertmanager puis fermée à la résolution
+  65-github-issues-incidents.png    Liste des issues « incident » (ouvertes et fermées automatiquement)
+  66-github-job-tests.png           Exécution de security.yml avec le job « Tests » (option --run-tests)
+  67-github-protection-main.png     Protection de main (reconstitution à partir de l'API : page réservée
+                                    au propriétaire), checks obligatoires « Security gate » et « Tests »
+
 Utilisation (depuis la racine du dépôt, venv des captures, gh authentifié) :
   .venv\Scripts\python scripts/captures_github.py --run-main <id> --run-bloque <id> --pr <numéro>
   (sans option : dernière exécution push de main, dernière exécution en échec, PR liée)
@@ -205,14 +214,80 @@ def capturer_resume(repo: str, run: dict, nom: str, artefact: str = "security-ga
     print("capture (reconstitution) :", SORTIE / nom)
 
 
+def capturer_phase10bis(repo: str, run_publication: str, issue: int, run_tests: str | None) -> None:
+    base = f"https://github.com/{repo}"
+    paquet = f"{base}/pkgs/container/{repo.split('/')[1]}%2Fwebmail-roundcube"
+    pages = [(f"{base}/actions/runs/{run_publication}", "56-github-publication.png"),
+             (paquet, "57-ghcr-paquet.png"),
+             (f"{base}/issues/{issue}", "64-github-issue-incident.png"),
+             (f"{base}/issues?q=label%3Aincident", "65-github-issues-incidents.png")]
+    if run_tests:
+        pages.append((f"{base}/actions/runs/{run_tests}", "66-github-job-tests.png"))
+    with sync_playwright() as pw:
+        navigateur = pw.chromium.launch()
+        onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
+        for url, nom in pages:
+            reponse = onglet.goto(url, wait_until="networkidle")
+            if reponse is None or reponse.status != 200:
+                sys.exit(f"Page inaccessible sans connexion : {url}")
+            onglet.wait_for_timeout(1500)
+            # Paquet : le haut de page suffit (versions, signatures) ; le README du dépôt suit.
+            onglet.screenshot(path=str(SORTIE / nom), full_page=nom != "57-ghcr-paquet.png")
+            print("capture :", SORTIE / nom)
+        navigateur.close()
+
+
+def capturer_protection(repo: str) -> None:
+    """Reconstitution de la protection de main à partir de l'API (données réelles)."""
+    pr = gh_json("api", f"repos/{repo}/branches/main/protection")
+    oui = lambda v: "✔ oui" if v else "✖ non"   # noqa: E731
+    revues = pr.get("required_pull_request_reviews") or {}
+    lignes = [
+        ("Pull request obligatoire avant fusion", oui(bool(revues))),
+        ("Approbations requises", str(revues.get("required_approving_review_count", "—"))),
+        ("Branche à jour avec main avant fusion (strict)", oui(pr["required_status_checks"]["strict"])),
+        ("Checks obligatoires", "<br>".join(f"<code>{html.escape(c['context'])}</code>"
+                                           for c in pr["required_status_checks"]["checks"])),
+        ("Règles appliquées aux administrateurs", oui(pr["enforce_admins"]["enabled"])),
+        ("Conversations résolues avant fusion", oui(pr["required_conversation_resolution"]["enabled"])),
+        ("Poussée forcée autorisée", oui(pr["allow_force_pushes"]["enabled"])),
+        ("Suppression de la branche autorisée", oui(pr["allow_deletions"]["enabled"])),
+    ]
+    corps = "".join(f"<tr><td>{html.escape(a)}</td><td>{b}</td></tr>" for a, b in lignes)
+    document = f"""<html><head><meta charset="utf-8"><style>{CSS}
+      table{{border-collapse:collapse;width:100%}} td{{border:1px solid #d0d7de;padding:10px 14px;font-size:15px}}
+      td:first-child{{width:45%;background:#f6f8fa}}</style></head><body>
+      <div class="boite"><h2>{html.escape(repo)} — Settings → Branches → règle de protection de <code>main</code></h2>
+      <table>{corps}</table></div>
+      <p class="pied">Reconstitution locale à partir de l'API GitHub
+      (<code>GET repos/{html.escape(repo)}/branches/main/protection</code>), le {datetime.now():%d/%m/%Y %H:%M} :
+      la page des paramètres n'est visible que du propriétaire du dépôt.</p></body></html>"""
+    with sync_playwright() as pw:
+        navigateur = pw.chromium.launch()
+        onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 600})
+        onglet.set_content(document, wait_until="load")
+        onglet.screenshot(path=str(SORTIE / "67-github-protection-main.png"), full_page=True)
+        navigateur.close()
+    print("capture (reconstitution) :", SORTIE / "67-github-protection-main.png")
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--run-main", help="exécution de security.yml sur main (défaut : dernier push)")
     p.add_argument("--run-bloque", help="exécution bloquée par la gate (défaut : dernier échec)")
     p.add_argument("--pr", type=int, help="pull request de démonstration (défaut : celle de l'exécution bloquée)")
     p.add_argument("--dast", help="exécution de deploy-dast.yml : ne prend que les captures 27 et 28 (phase 8)")
+    p.add_argument("--phase10bis", metavar="RUN_PUBLICATION",
+                   help="exécution de publication.yml : captures 56, 57, 64, 65 (et 66 avec --run-tests)")
+    p.add_argument("--issue", type=int, help="issue d'incident à capturer (avec --phase10bis)")
+    p.add_argument("--run-tests", help="exécution de security.yml avec le job Tests (capture 66)")
     a = p.parse_args()
     repo = depot()
+    if a.phase10bis:
+        SORTIE.mkdir(parents=True, exist_ok=True)
+        capturer_phase10bis(repo, a.phase10bis, a.issue, a.run_tests)
+        capturer_protection(repo)
+        return 0
     SORTIE.mkdir(parents=True, exist_ok=True)
 
     if a.dast:

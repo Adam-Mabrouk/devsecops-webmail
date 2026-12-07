@@ -1733,7 +1733,7 @@
     {
       "type": "row",
       "id": 24,
-      "title": "Livraison continue (agent de déploiement)",
+      "title": "Détection d'anomalies (référence dynamique)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -1744,8 +1744,289 @@
       "panels": []
     },
     {
-      "type": "stat",
+      "type": "timeseries",
       "id": 25,
+      "title": "Trafic et sa normale (moyenne ± 3 écarts-types)",
+      "description": "Référence : l'heure qui précède les 15 dernières minutes. Hors de la bande pendant 5 min (et à plus de 0,5 req/s) : alerte TraficAnormal. Trois fois plus ou moins qu'à la même heure : TraficInhabituelPourLHeure.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 59,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "traefik:requetes:rate5m",
+          "legendFormat": "Trafic (5 min)",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "traefik:requetes:moyenne1h + 3 * clamp_min(traefik:requetes:ecart_type1h, 0.1)",
+          "legendFormat": "Normale + 3σ",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "clamp_min(traefik:requetes:moyenne1h - 3 * clamp_min(traefik:requetes:ecart_type1h, 0.1), 0)",
+          "legendFormat": "Normale − 3σ",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "traefik:requetes:rate5m_meme_heure",
+          "legendFormat": "Même heure (hier / semaine passée)",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "min": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trafic (5 min)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Normale + 3σ"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Normale − 3σ"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Même heure (hier / semaine passée)"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "id": 26,
+      "title": "Scores z (écart à la normale, en écarts-types)",
+      "description": "Au-delà de 3 (ligne rouge) : valeur hors des ~99,7 % habituels. Alertes TraficAnormal, LatenceAnormale, ConnexionsEchoueesAnormales (avec garde-fous).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 59,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "traefik:requetes:score_z1h",
+          "legendFormat": "Trafic",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "traefik:latence_p95:score_z1h",
+          "legendFormat": "Latence p95",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "roundcube:connexions_echouees:score_z1h",
+          "legendFormat": "Connexions échouées",
+          "instant": false,
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "drawStyle": "line",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisSoftMin": 0,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "value": null,
+                "color": "transparent"
+              },
+              {
+                "value": 3,
+                "color": "red"
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max",
+            "lastNotNull"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "row",
+      "id": 27,
+      "title": "Livraison continue (agent de déploiement)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 67,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "type": "stat",
+      "id": 28,
       "title": "Version en service",
       "description": "Commit de l'image déployée par l'agent (ghcr.io, signée). Les déploiements apparaissent aussi en annotations violettes sur toutes les courbes (début → fin, résultat).",
       "datasource": {
@@ -1754,7 +2035,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 59,
+        "y": 68,
         "w": 6,
         "h": 5
       },
@@ -1809,7 +2090,7 @@
     },
     {
       "type": "stat",
-      "id": 26,
+      "id": 29,
       "title": "Déploiements (période)",
       "description": "",
       "datasource": {
@@ -1818,7 +2099,7 @@
       },
       "gridPos": {
         "x": 6,
-        "y": 59,
+        "y": 68,
         "w": 10,
         "h": 5
       },
@@ -1941,7 +2222,7 @@
     },
     {
       "type": "stat",
-      "id": 27,
+      "id": 30,
       "title": "Dernière lecture du registre",
       "description": "L'agent lit l'étiquette « main » sur ghcr.io toutes les 60 s.",
       "datasource": {
@@ -1950,7 +2231,7 @@
       },
       "gridPos": {
         "x": 16,
-        "y": 59,
+        "y": 68,
         "w": 8,
         "h": 5
       },
@@ -2015,12 +2296,12 @@
     },
     {
       "type": "row",
-      "id": 28,
+      "id": 31,
       "title": "Logs d'accès (Traefik → Loki, liens vers Tempo)",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 73,
         "w": 24,
         "h": 1
       },
@@ -2028,7 +2309,7 @@
     },
     {
       "type": "logs",
-      "id": 29,
+      "id": 32,
       "title": "Logs d'accès",
       "description": "Cliquer sur une ligne puis sur « Voir la trace » pour ouvrir la trace Tempo correspondante.",
       "datasource": {
@@ -2037,7 +2318,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 65,
+        "y": 74,
         "w": 24,
         "h": 12
       },

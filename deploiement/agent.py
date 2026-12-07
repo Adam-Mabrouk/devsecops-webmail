@@ -85,7 +85,8 @@ def journal(message: str) -> None:
 
 
 # ------------------------------------------------------------------ fichiers
-def lire_env(fichier: Path = FICHIER_ENV) -> dict[str, str]:
+def lire_env(fichier: Path | None = None) -> dict[str, str]:
+    fichier = fichier or FICHIER_ENV
     env = {}
     if fichier.exists():
         for ligne in fichier.read_text(encoding="utf-8").splitlines():
@@ -95,9 +96,10 @@ def lire_env(fichier: Path = FICHIER_ENV) -> dict[str, str]:
     return env
 
 
-def ecrire_variable_env(cle: str, valeur: str, fichier: Path = FICHIER_ENV) -> None:
+def ecrire_variable_env(cle: str, valeur: str, fichier: Path | None = None) -> None:
     """Remplace (ou ajoute) CLE=valeur. Écriture en place : .env est un fichier monté seul,
     un renommage atomique casserait le montage."""
+    fichier = fichier or FICHIER_ENV
     lignes = fichier.read_text(encoding="utf-8").splitlines() if fichier.exists() else []
     nouvelles, vu = [], False
     for ligne in lignes:
@@ -113,7 +115,8 @@ def ecrire_variable_env(cle: str, valeur: str, fichier: Path = FICHIER_ENV) -> N
         f.write("\n".join(nouvelles) + "\n")
 
 
-def charger_etat(fichier: Path = FICHIER_ETAT) -> dict:
+def charger_etat(fichier: Path | None = None) -> dict:
+    fichier = fichier or FICHIER_ETAT
     if fichier.exists():
         try:
             return json.loads(fichier.read_text(encoding="utf-8"))
@@ -122,7 +125,8 @@ def charger_etat(fichier: Path = FICHIER_ETAT) -> dict:
     return {"deploye": None, "historique": [], "rejetes": []}
 
 
-def sauver_etat(etat: dict, fichier: Path = FICHIER_ETAT) -> None:
+def sauver_etat(etat: dict, fichier: Path | None = None) -> None:
+    fichier = fichier or FICHIER_ETAT
     fichier.parent.mkdir(parents=True, exist_ok=True)
     tmp = fichier.with_suffix(".tmp")
     tmp.write_text(json.dumps(etat, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -13,6 +13,8 @@ alerting:
 
 rule_files:
   - /etc/prometheus/alert.rules.yml
+  - /etc/prometheus/experience.rules.yml   # Apdex et SLO du parcours synthétique (phase 10 bis)
+  - /etc/prometheus/anomalies.rules.yml    # détection d'anomalies, référence dynamique (phase 10 bis)
 
 scrape_configs:
   # --- Application ---
@@ -113,6 +115,11 @@ scrape_configs:
     scrape_interval: 60s
     static_configs:
       - targets: ["defectdojo-sync:9121"]
+
+  # --- Gestion des incidents (phase 10 bis) : webhook Alertmanager -> issues GitHub ---
+  - job_name: incidents-github
+    static_configs:
+      - targets: ["incidents-github:9131"]
 
   # --- Pile d'observabilité elle-même ---
   - job_name: prometheus

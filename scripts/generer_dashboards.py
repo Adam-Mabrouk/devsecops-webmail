@@ -306,6 +306,30 @@ def infrastructure() -> Tableau:
               cible('sum(rate(node_disk_written_bytes_total{device=~"sd.+"}[$__rate_interval]))', "Écriture", "B")],
              "Bps", surcharges=[_negatif("Écriture")])
 
+    t.ligne("Prévision de saturation (predict_linear)")
+    t.courbe("Disque Docker : espace libre et projection à 24 h", 12, 8,
+             [cible('node_filesystem_avail_bytes{mountpoint="/var/lib"}', "Espace libre"),
+              cible('predict_linear(node_filesystem_avail_bytes{mountpoint="/var/lib"}[6h], 24 * 3600)',
+                    "Projection à 24 h (tendance 6 h)", "B")],
+             "bytes", description="Projection sous 0 (et disque à plus de 50 %) pendant 30 min : alerte "
+                                  "DisqueBientotPlein.")
+    t.courbe("Mémoire : projection à 2 h rapportée à la limite", 12, 8,
+             [cible(f"100 * max by ({SVC}) (predict_linear(container_memory_working_set_bytes{{{SVC}!=\"\"}}[1h], 2 * 3600)) "
+                    f"/ max by ({SVC}) (container_spec_memory_limit_bytes{{{SVC}!=\"\"}} > 0) "
+                    f"and on ({SVC}) min by ({SVC}) (time() - container_start_time_seconds{{{SVC}!=\"\"}}) > 3600",
+                    f"{{{{{SVC}}}}}"),
+              cible('100 * predict_linear(jvm_memory_used_bytes{job="greenmail-jvm", area="heap"}[30m], 3600) '
+                    '/ on (instance) jvm_memory_max_bytes{job="greenmail-jvm", area="heap"}',
+                    "Tas Java GreenMail (projection à 1 h)", "B")],
+             "percent", min_=0, max_=200, legende_droite=True,
+             description="Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes "
+                         "MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu). Axe borné "
+                         "à 200 %. Seuls les conteneurs démarrés depuis plus d'une heure sont projetés : avant, la "
+                         "tendance d'une heure contient la montée normale du démarrage et donne des projections de "
+                         "plusieurs milliers de % (les alertes l'ignorent : elles exigent en plus un usage réel "
+                         "au-delà de 60 % de la limite).")
+    _ligne_seuil(t.panneaux[-1], 100)
+
     t.ligne("Conteneurs (cAdvisor)")
     t.courbe("CPU par conteneur", 12, 9,
              [cible(f"sum by ({SVC}) (rate(container_cpu_usage_seconds_total{{{sel}}}[$__rate_interval])) * 100",
@@ -449,6 +473,28 @@ def application() -> Tableau:
                  "s", min_=0, description="Ligne rouge : objectif des tests de charge (p95 < 800 ms).")
     _ligne_seuil(p, SLO_P95)
 
+    t.ligne("Détection d'anomalies (référence dynamique)")
+    t.courbe("Trafic et sa normale (moyenne ± 3 écarts-types)", 12, 8,
+             [cible("traefik:requetes:rate5m", "Trafic (5 min)"),
+              cible("traefik:requetes:moyenne1h + 3 * clamp_min(traefik:requetes:ecart_type1h, 0.1)",
+                    "Normale + 3σ", "B"),
+              cible("clamp_min(traefik:requetes:moyenne1h - 3 * clamp_min(traefik:requetes:ecart_type1h, 0.1), 0)",
+                    "Normale − 3σ", "C"),
+              cible("traefik:requetes:rate5m_meme_heure", "Même heure (hier / semaine passée)", "D")],
+             "reqps", min_=0,
+             surcharges=[_couleur("Trafic (5 min)", "blue"), _couleur("Normale + 3σ", "orange"),
+                         _couleur("Normale − 3σ", "orange"), _couleur("Même heure (hier / semaine passée)", "purple")],
+             description="Référence : l'heure qui précède les 15 dernières minutes. Hors de la bande pendant "
+                         "5 min (et à plus de 0,5 req/s) : alerte TraficAnormal. Trois fois plus ou moins qu'à la "
+                         "même heure : TraficInhabituelPourLHeure.")
+    t.courbe("Scores z (écart à la normale, en écarts-types)", 12, 8,
+             [cible("traefik:requetes:score_z1h", "Trafic"),
+              cible("traefik:latence_p95:score_z1h", "Latence p95", "B"),
+              cible("roundcube:connexions_echouees:score_z1h", "Connexions échouées", "C")],
+             description="Au-delà de 3 (ligne rouge) : valeur hors des ~99,7 % habituels. Alertes TraficAnormal, "
+                         "LatenceAnormale, ConnexionsEchoueesAnormales (avec garde-fous).")
+    _ligne_seuil(t.panneaux[-1], 3)
+
     t.ligne("Livraison continue (agent de déploiement)")
     t.stat("Version en service", 6, 5,
            [cible('deploiement_info{job="deploiement-agent"}', "{{revision}}", instant=True)],
@@ -484,6 +530,112 @@ def _couleur(nom: str, couleur: str) -> dict:
 
 def _couleurs_connexions(panneau: dict) -> None:
     panneau["fieldConfig"]["overrides"] = [_couleur("Réussies", "green"), _couleur("Échouées", "red")]
+
+
+# ------------------------------------------------------- Expérience utilisateur
+SYN = 'parcours="synthetique"'
+ETAPES_SYN = (("connexion", "Connexion"), ("boite", "Boîte de réception"), ("ouverture", "Ouverture d'un e-mail"),
+              ("envoi", "Envoi d'un e-mail"))
+
+
+def _noms_etapes() -> list[dict]:
+    """Renomme les séries par étape (label etape -> libellé lisible), dans l'ordre du parcours."""
+    return [{"matcher": {"id": "byName", "options": code},
+             "properties": [{"id": "displayName", "value": f"{i + 1}. {nom}"}]}
+            for i, (code, nom) in enumerate(ETAPES_SYN)]
+
+
+def experience() -> Tableau:
+    t = Tableau("dsw-experience", "Expérience utilisateur",
+                "Parcours synthétique continu (une fois par minute : connexion, boîte de réception, ouverture "
+                "d'un e-mail, envoi), Apdex et objectif de disponibilité (SLO 99 % sur 30 jours) avec son "
+                "budget d'erreur (phase 10 bis).")
+    t.ligne("Alertes")
+    t.alertes_actives(h=5)
+
+    t.ligne("Objectif de service : 99 % de parcours réussis sur 30 jours")
+    t.stat("Disponibilité mesurée (SLI, 30 j)", 5, 5,
+           [cible("100 * synthetique:parcours_succes:ratio_rate30d")], "percent", decimales=2,
+           seuils_=((None, "red"), (99, "green")), sans_valeur=PAS_ENCORE,
+           description="Part des parcours synthétiques complets réussis sur 30 jours glissants (depuis le début "
+                       "des mesures si elles ont moins de 30 jours). Objectif : 99 %.")
+    t.stat("Budget d'erreur restant (30 j)", 5, 5,
+           [cible("100 * synthetique:budget_erreur:restant")], "percent", decimales=1,
+           seuils_=((None, "red"), (0, "orange"), (25, "green")), sans_valeur=PAS_ENCORE,
+           description="Budget = 1 % des parcours sur 30 jours (~432 parcours, ≈ 7 h 12 min d'échec). "
+                       "100 % = intact ; 0 % = épuisé ; négatif = SLO non tenu.")
+    t.stat("Consommation du budget (1 h)", 5, 5,
+           [cible("synthetique:budget_erreur:taux_consommation1h")], "suffix: ×", decimales=1,
+           seuils_=((None, "green"), (1, "yellow"), (6, "orange"), (14.4, "red")), sans_valeur=PAS_ENCORE,
+           description="Taux d'échec rapporté au budget (1 %). 1 = le budget dure exactement 30 jours ; "
+                       "14,4 = 2 % du budget en une heure (alerte critique) ; 6 sur 6 h = alerte warning.")
+    t.stat("Parcours (période)", 9, 5,
+           [cible(f'sum(increase(k6_synthetique_parcours_total{{{SYN}, resultat="succes"}}[$__range])) or vector(0)',
+                  "Réussis", instant=True),
+            cible(f'sum(increase(k6_synthetique_parcours_total{{{SYN}, resultat="echec"}}[$__range])) or vector(0)',
+                  "Échoués", "B", instant=True)],
+           decimales=0, couleur="value", texte="value_and_name", seuils_=((None, "green"),))
+    _couleurs_parcours(t.panneaux[-1])
+    t.courbe("Budget d'erreur restant", 12, 8,
+             [cible("100 * synthetique:budget_erreur:restant", "Budget restant (30 j)")], "percent",
+             description="Chaque parcours échoué consomme ~0,23 % du budget mensuel (1 / 432).")
+    p = t.courbe("Taux de consommation du budget", 12, 8,
+                 [cible("synthetique:budget_erreur:taux_consommation1h", "Sur 1 h"),
+                  cible("synthetique:budget_erreur:taux_consommation6h", "Sur 6 h", "B"),
+                  cible("synthetique:budget_erreur:taux_consommation5m", "Sur 5 min", "C")],
+                 "suffix: ×", min_=0, description="Ligne rouge : 14,4 (alerte critique BudgetErreurConsommationRapide, "
+                                         "sur 1 h ET 5 min). Alerte warning : 6 sur 6 h ET 30 min.")
+    _ligne_seuil(p, 14.4)
+
+    t.ligne("Apdex (seuil T = 0,5 s par étape)")
+    apdex_seuils = ((None, "red"), (0.5, "orange"), (0.7, "yellow"), (0.85, "green"), (0.94, "dark-green"))
+    apdex_texte = [{"type": "range", "options": {"from": 0.94, "to": 1, "result": {"text": "Excellent"}}}]
+    t.stat("Apdex (1 h)", 5, 7, [cible("synthetique:apdex:ratio_rate1h")], decimales=2, seuils_=apdex_seuils,
+           sans_valeur=PAS_ENCORE, sparkline=True,
+           description="(satisfaits + tolérés / 2) / total. Satisfait : étape ≤ 0,5 s ; toléré : ≤ 2 s ; "
+                       "frustré : > 2 s ou échec. ≥ 0,94 excellent, ≥ 0,85 bon, ≥ 0,70 passable (alerte en "
+                       "dessous, sur 30 min), < 0,50 inacceptable.")
+    p = t.jauge_barres("Apdex par étape (1 h)", 7, 7,
+                       [cible("synthetique:apdex_par_etape:ratio_rate1h", "{{etape}}")], seuils_=apdex_seuils,
+                       max_=1, sans_valeur=PAS_ENCORE)
+    p["fieldConfig"]["overrides"] = _noms_etapes()
+    p = t.courbe("Apdex dans le temps", 12, 7,
+                 [cible("synthetique:apdex:ratio_rate1h", "Apdex 1 h"),
+                  cible("synthetique:apdex:ratio_rate30m", "Apdex 30 min", "B")],
+                 min_=0, max_=1, description="Ligne orange : 0,70 (alerte ApdexDegrade sur 30 min).")
+    _ligne_seuil(p, 0.7, "orange")
+
+    t.ligne("Durée de chaque étape du parcours")
+    for code, nom in ETAPES_SYN:
+        t.stat(nom, 6, 4,
+               [cible(f'k6_synthetique_derniere_duree_secondes{{{SYN}, etape="{code}"}}')], "s", decimales=2,
+               seuils_=((None, "green"), (0.5, "yellow"), (2, "red")), sans_valeur=PAS_ENCORE, sparkline=True,
+               description="Durée de l'étape au dernier parcours (somme des requêtes HTTP de l'étape, sans temps "
+                           "de réflexion). Vert ≤ T (0,5 s), jaune ≤ 4 T, rouge au-delà.")
+    p = t.courbe("Durée par étape (dernier parcours, empilée = durée totale)", 12, 9,
+                 [cible(f"k6_synthetique_derniere_duree_secondes{{{SYN}}}", "{{etape}}")], "s", empile=True, min_=0)
+    p["fieldConfig"]["overrides"] = _noms_etapes()
+    p = t.courbe("Durée par étape, p95 sur 15 min", 12, 9,
+                 [cible(f"histogram_quantile(0.95, sum by (etape) "
+                        f"(rate(k6_synthetique_etape_duree_seconds{{{SYN}}}[15m])))", "{{etape}}")], "s", min_=0,
+                 description="Histogramme natif k6 (15 parcours par fenêtre).")
+    p["fieldConfig"]["overrides"] = _noms_etapes()
+    p = t.chronologie("Réussite de chaque étape (par minute)", 24, 6,
+                      [cible(f'1 - clamp_max(sum by (etape) (increase(k6_synthetique_etape_total'
+                             f'{{{SYN}, resultat="echec"}}[90s])), 1)', "{{etape}}")],
+                      correspondances=[{"type": "value", "options": {"0": {"text": "Échec", "color": "red"},
+                                                                     "1": {"text": "OK", "color": "green"}}}],
+                      seuils_=((None, "red"), (1, "green")))
+    p["fieldConfig"]["overrides"] = _noms_etapes()
+
+    t.ligne("Journaux du parcours synthétique")
+    t.journaux("Avertissements et erreurs de k6", 24, 7, '{service="parcours-synthetique"}',
+               description="Le parcours ne journalise que ses erreurs (k6 --quiet).")
+    return t
+
+
+def _couleurs_parcours(panneau: dict) -> None:
+    panneau["fieldConfig"]["overrides"] = [_couleur("Réussis", "green"), _couleur("Échoués", "red")]
 
 
 # ------------------------------------------------------------------ Sécurité
@@ -792,7 +944,8 @@ def tests_de_charge() -> Tableau:
 def main() -> None:
     SORTIE.mkdir(parents=True, exist_ok=True)
     for tableau, fichier in ((infrastructure(), "infrastructure.json"), (application(), "application.json"),
-                             (securite(), "securite.json"), (tests_de_charge(), "tests-de-charge.json")):
+                             (securite(), "securite.json"), (tests_de_charge(), "tests-de-charge.json"),
+                             (experience(), "experience-utilisateur.json")):
         chemin = SORTIE / fichier
         chemin.write_text(json.dumps(tableau.json(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
                           newline="\n")

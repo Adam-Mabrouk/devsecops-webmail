@@ -1,0 +1,139 @@
+# Expérience utilisateur (phase 10 bis) : Apdex et SLO de disponibilité, calculés à partir du
+# parcours synthétique continu (load-tests/k6/synthetique.js, un parcours complet par minute :
+# connexion -> boîte -> ouverture d'un e-mail -> envoi).
+#
+# SLI (indicateur) : part des parcours complets réussis.
+# SLO (objectif)   : 99 % sur 30 jours glissants.
+# Budget d'erreur  : 1 % des parcours sur 30 jours, soit ~432 parcours (≈ 7 h 12 min d'échec
+#                    continu) ; « budget restant » = 1 - (1 - SLI 30 j) / (1 - 0,99).
+# Taux de consommation (burn rate) = taux d'échec / 1 % : à 1, le budget dure exactement 30 jours ;
+# à 14,4, 2 % du budget part en 1 heure. Alertes multi-fenêtres et multi-taux (méthode du
+# « Site Reliability Workbook » de Google) : une fenêtre longue pour la significativité, une
+# courte pour que l'alerte se résolve vite une fois le problème corrigé.
+#
+# Apdex (Application Performance Index), seuil T = 0,5 s par étape :
+#   (satisfaits + tolérés / 2) / total ; satisfait ≤ T, toléré ≤ 4 T, frustré > 4 T ou échec.
+#   1 = parfait ; ≥ 0,94 excellent ; ≥ 0,85 bon ; ≥ 0,70 passable ; < 0,50 inacceptable.
+
+groups:
+  - name: experience-utilisateur
+    rules:
+      - record: synthetique:slo_disponibilite:objectif
+        expr: vector(0.99)
+
+      # SLI par fenêtre (parcours réussis / parcours) : 5 min à 30 jours.
+      - record: synthetique:parcours_succes:ratio_rate5m
+        expr: sum(increase(k6_synthetique_parcours_total{resultat="succes"}[5m])) / sum(increase(k6_synthetique_parcours_total[5m]))
+      - record: synthetique:parcours_succes:ratio_rate30m
+        expr: sum(increase(k6_synthetique_parcours_total{resultat="succes"}[30m])) / sum(increase(k6_synthetique_parcours_total[30m]))
+      - record: synthetique:parcours_succes:ratio_rate1h
+        expr: sum(increase(k6_synthetique_parcours_total{resultat="succes"}[1h])) / sum(increase(k6_synthetique_parcours_total[1h]))
+      - record: synthetique:parcours_succes:ratio_rate6h
+        expr: sum(increase(k6_synthetique_parcours_total{resultat="succes"}[6h])) / sum(increase(k6_synthetique_parcours_total[6h]))
+      - record: synthetique:parcours_succes:ratio_rate1d
+        expr: sum(increase(k6_synthetique_parcours_total{resultat="succes"}[1d])) / sum(increase(k6_synthetique_parcours_total[1d]))
+      - record: synthetique:parcours_succes:ratio_rate30d
+        expr: sum(increase(k6_synthetique_parcours_total{resultat="succes"}[30d])) / sum(increase(k6_synthetique_parcours_total[30d]))
+
+      # Taux de consommation du budget (1 = rythme qui épuise le budget en 30 jours pile).
+      - record: synthetique:budget_erreur:taux_consommation5m
+        expr: (1 - synthetique:parcours_succes:ratio_rate5m) / (1 - 0.99)
+      - record: synthetique:budget_erreur:taux_consommation30m
+        expr: (1 - synthetique:parcours_succes:ratio_rate30m) / (1 - 0.99)
+      - record: synthetique:budget_erreur:taux_consommation1h
+        expr: (1 - synthetique:parcours_succes:ratio_rate1h) / (1 - 0.99)
+      - record: synthetique:budget_erreur:taux_consommation6h
+        expr: (1 - synthetique:parcours_succes:ratio_rate6h) / (1 - 0.99)
+      # Part du budget de 30 jours qui reste (1 = intact, 0 = épuisé, < 0 = SLO non tenu).
+      - record: synthetique:budget_erreur:restant
+        expr: 1 - (1 - synthetique:parcours_succes:ratio_rate30d) / (1 - 0.99)
+
+      # Apdex global (toutes étapes) et par étape. « or vector(0) » / « or 0 * … » : une catégorie
+      # sans série (aucun parcours toléré, par exemple) compte pour 0 au lieu de vider le résultat.
+      - record: synthetique:apdex:ratio_rate1h
+        expr: >-
+          ((sum(increase(k6_synthetique_apdex_total{categorie="satisfait"}[1h])) or vector(0))
+            + (sum(increase(k6_synthetique_apdex_total{categorie="tolere"}[1h])) or vector(0)) / 2)
+          / sum(increase(k6_synthetique_apdex_total[1h]))
+      - record: synthetique:apdex:ratio_rate30m
+        expr: >-
+          ((sum(increase(k6_synthetique_apdex_total{categorie="satisfait"}[30m])) or vector(0))
+            + (sum(increase(k6_synthetique_apdex_total{categorie="tolere"}[30m])) or vector(0)) / 2)
+          / sum(increase(k6_synthetique_apdex_total[30m]))
+      - record: synthetique:apdex_par_etape:ratio_rate1h
+        expr: >-
+          ((sum by (etape) (increase(k6_synthetique_apdex_total{categorie="satisfait"}[1h]))
+              or 0 * sum by (etape) (increase(k6_synthetique_apdex_total[1h])))
+            + (sum by (etape) (increase(k6_synthetique_apdex_total{categorie="tolere"}[1h]))
+              or 0 * sum by (etape) (increase(k6_synthetique_apdex_total[1h]))) / 2)
+          / sum by (etape) (increase(k6_synthetique_apdex_total[1h]))
+
+      # Alertes dans le MÊME groupe, après les enregistrements : un groupe est évalué dans l'ordre,
+      # elles lisent donc les valeurs de cette évaluation-ci (deux groupes tournent en parallèle).
+      - alert: BudgetErreurConsommationRapide
+        # 2 % du budget mensuel en 1 heure (taux 14,4) : à ce rythme, il est épuisé en ~2 jours.
+        expr: >-
+          synthetique:budget_erreur:taux_consommation1h > 14.4
+            and synthetique:budget_erreur:taux_consommation5m > 14.4
+        for: 2m
+        labels:
+          severity: critical
+          domaine: application
+          service: webmail
+        annotations:
+          titre: Budget d'erreur consommé très vite (SLO 99 %)
+          resume: "Le parcours utilisateur échoue {{ $value | printf \"%.1f\" }} fois plus vite que ne le permet le SLO de 99 % (seuil : 14,4 sur 1 h et 5 min)."
+          description: >-
+            Les utilisateurs ne peuvent plus se connecter, lire ou envoyer leurs e-mails. Ouvrir le tableau
+            Expérience utilisateur pour voir l'étape qui échoue, puis les alertes techniques associées.
+          dashboard: http://127.0.0.1:3000/d/dsw-experience
+
+      - alert: BudgetErreurConsommationLente
+        # 5 % du budget en 6 heures (taux 6) : dégradation durable, à traiter dans la journée.
+        expr: >-
+          synthetique:budget_erreur:taux_consommation6h > 6
+            and synthetique:budget_erreur:taux_consommation30m > 6
+        for: 15m
+        labels:
+          severity: warning
+          domaine: application
+          service: webmail
+        annotations:
+          titre: Budget d'erreur consommé trop vite (SLO 99 %)
+          resume: "Le parcours utilisateur échoue {{ $value | printf \"%.1f\" }} fois plus vite que ne le permet le SLO (seuil : 6 sur 6 h et 30 min)."
+          description: >-
+            Échecs répétés mais partiels du parcours synthétique. Repérer l'étape fautive dans le tableau
+            Expérience utilisateur (durée, échecs par étape).
+          dashboard: http://127.0.0.1:3000/d/dsw-experience
+
+      - alert: ApdexDegrade
+        # Apdex sur 30 min sous 0,70 (« passable ») : les utilisateurs attendent, même si tout fonctionne.
+        expr: synthetique:apdex:ratio_rate30m < 0.7
+        for: 10m
+        labels:
+          severity: warning
+          domaine: application
+          service: webmail
+        annotations:
+          titre: Expérience utilisateur dégradée (Apdex)
+          resume: "Apdex du parcours sur 30 min : {{ $value | printf \"%.2f\" }} (seuil : 0,70, T = 0,5 s par étape)."
+          description: >-
+            Les étapes du parcours (connexion, boîte, ouverture, envoi) sont lentes ou échouent. Comparer leurs
+            durées dans le tableau Expérience utilisateur et la latence p95 de Traefik.
+          dashboard: http://127.0.0.1:3000/d/dsw-experience
+
+      - alert: ParcoursSynthetiqueAbsent
+        # Sans parcours, ni le SLO ni l'Apdex ne sont mesurés : on ne le voit pas sur les courbes.
+        expr: absent_over_time(k6_synthetique_parcours_total[10m])
+        for: 5m
+        labels:
+          severity: warning
+          domaine: application
+          service: parcours-synthetique
+        annotations:
+          titre: Parcours synthétique arrêté
+          resume: "Aucun parcours synthétique reçu depuis 10 minutes : l'expérience utilisateur n'est plus mesurée."
+          description: >-
+            Vérifier le conteneur parcours-synthetique (docker compose -f docker-compose.observability.yml ps)
+            et ses journaux (mot de passe du compte synthetique@, remote write vers Prometheus).
+          dashboard: http://127.0.0.1:3000/d/dsw-experience
