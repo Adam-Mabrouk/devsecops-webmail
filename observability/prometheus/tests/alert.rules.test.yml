@@ -468,3 +468,28 @@ tests:
                 Les versions validées par la CI ne sont plus déployées. Vérifier docker compose -f
                 docker-compose.deploiement.yml ps, la connexion Internet et les journaux de l'agent.
               dashboard: http://127.0.0.1:3000/d/dsw-application
+
+  # Synchronisation DefectDojo (phase 10 bis) : dernière vérification à 15 min -> retard > 30 min
+  # à partir de 50 min, alerte après le « for: 5m » (rien à 40 min).
+  - interval: 5m
+    input_series:
+      - series: 'defectdojo_sync_verification_timestamp_seconds{job="defectdojo-sync", instance="defectdojo-sync:9121"}'
+        values: "0+300x3 900x20"
+      - series: 'up{job="defectdojo-sync", instance="defectdojo-sync:9121"}'
+        values: "1x23"
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: SynchronisationDefectDojoEnRetard
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: SynchronisationDefectDojoEnRetard
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: securite, service: chaine-ci-cd, job: defectdojo-sync,
+                         instance: "defectdojo-sync:9121"}
+            exp_annotations:
+              titre: Synchronisation DefectDojo en retard
+              resume: "defectdojo-sync n'a pas vérifié GitHub depuis plus de 30 min (ou ne répond plus)."
+              description: >-
+                Les rapports des nouvelles exécutions sur main ne sont plus importés dans DefectDojo. Consulter les
+                journaux du conteneur defectdojo-sync (jeton GITHUB_TOKEN expiré ? DefectDojo arrêté ?).
+              dashboard: http://127.0.0.1:3000/d/dsw-securite

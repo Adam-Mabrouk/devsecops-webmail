@@ -526,10 +526,16 @@ def securite() -> Tableau:
                    [cible("sort_desc(sum by (tool) (security_findings_risk_accepted) > 0)", "{{tool}}", instant=True)],
                    seuils_=((None, "purple"),), sans_valeur="Aucune",
                    description="Acceptations de risque DefectDojo créées à partir de security/exceptions.yml.")
-    t.stat("Dernier import dans DefectDojo", 12, 6,
+    t.stat("Dernier import dans DefectDojo", 6, 6,
            [cible("max(security_defectdojo_last_import_timestamp_seconds) * 1000")], "dateTimeFromNow",
            couleur="value", seuils_=((None, "blue"),), sans_valeur=PAS_ENCORE,
-           description="python scripts/sync_defectdojo.py (après chaque exécution sur main).")
+           description="Import automatique par le conteneur defectdojo-sync (phase 10 bis) dès qu'une exécution "
+                       "de security.yml ou deploy-dast.yml se termine sur main (vérification toutes les 5 min).")
+    t.stat("Synchronisation automatique", 6, 6,
+           [cible('time() - defectdojo_sync_verification_timestamp_seconds{job="defectdojo-sync"}', instant=True)],
+           "s", decimales=0, seuils_=((None, "green"), (900, "orange"), (1800, "red")), sans_valeur="Arrêtée",
+           description="Temps écoulé depuis la dernière vérification de GitHub par defectdojo-sync (toutes les "
+                       "300 s). Au-delà de 30 min : alerte SynchronisationDefectDojoEnRetard.")
 
     t.ligne("Exceptions de sécurité (security/exceptions.yml)")
     t.stat("Exceptions actives", 6, 8, [cible("security_exceptions_active")],

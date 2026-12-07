@@ -108,6 +108,11 @@ scrape_configs:
     scrape_interval: 60s          # les sources ne changent pas plus vite
     static_configs:
       - targets: ["security-exporter:9120"]
+  # Import automatique des rapports dans DefectDojo (phase 10 bis, conteneur defectdojo-sync).
+  - job_name: defectdojo-sync
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["defectdojo-sync:9121"]
 
   # --- Pile d'observabilité elle-même ---
   - job_name: prometheus

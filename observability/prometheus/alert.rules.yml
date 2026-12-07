@@ -352,6 +352,26 @@ groups:
             security/exceptions.yml avec une justification à jour.
           dashboard: http://127.0.0.1:3000/d/dsw-securite
 
+      - alert: SynchronisationDefectDojoEnRetard
+        # Phase 10 bis : l'import dans DefectDojo est automatique (defectdojo-sync, toutes les 5 min).
+        # S'il ne vérifie plus GitHub (jeton expiré, réseau, DefectDojo arrêté), les vulnérabilités
+        # des nouveaux commits n'arrivent plus dans DefectDojo ni dans Grafana.
+        expr: >-
+          (time() - defectdojo_sync_verification_timestamp_seconds > 1800)
+            or (up{job="defectdojo-sync"} == 0)
+        for: 5m
+        labels:
+          severity: warning
+          domaine: securite
+          service: chaine-ci-cd
+        annotations:
+          titre: Synchronisation DefectDojo en retard
+          resume: "defectdojo-sync n'a pas vérifié GitHub depuis plus de 30 min (ou ne répond plus)."
+          description: >-
+            Les rapports des nouvelles exécutions sur main ne sont plus importés dans DefectDojo. Consulter les
+            journaux du conteneur defectdojo-sync (jeton GITHUB_TOKEN expiré ? DefectDojo arrêté ?).
+          dashboard: http://127.0.0.1:3000/d/dsw-securite
+
       - alert: SourceSecuriteInjoignable
         # Sans cette alerte, une panne de DefectDojo ou de l'API GitHub figerait le tableau de
         # bord Sécurité sur ses dernières valeurs sans que personne ne le voie.

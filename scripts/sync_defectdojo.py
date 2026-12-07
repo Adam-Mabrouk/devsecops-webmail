@@ -16,28 +16,40 @@
    responsable, justification et date d'expiration) : les CVE acceptées ne sont plus
    comptées comme actives, et DefectDojo les réactive lui-même à l'échéance.
 
-Usage (racine du dépôt, gh authentifié, pile docker-compose.security.yml démarrée) :
+Usage (racine du dépôt, pile docker-compose.security.yml démarrée) :
     python scripts/sync_defectdojo.py                       # dernières exécutions de main
     python scripts/sync_defectdojo.py --run-dast <id>       # une exécution précise
     python scripts/sync_defectdojo.py --sans-telechargement # réimporte reports/defectdojo/
     python scripts/sync_defectdojo.py --init-lecteur        # crée le compte lecture seule de l'exporter
+    python scripts/sync_defectdojo.py --boucle 300          # automatique (phase 10 bis, conteneur
+                                                            # defectdojo-sync) : toutes les 5 min, importe
+                                                            # chaque nouvelle exécution terminée sur main
 
-Authentification : DEFECTDOJO_API_KEY du .env, sinon compte DD_ADMIN_USER / DD_ADMIN_PASSWORD.
+Authentification :
+  - DefectDojo : DEFECTDOJO_API_KEY, sinon compte DD_ADMIN_USER / DD_ADMIN_PASSWORD ;
+  - GitHub (API REST, artefacts) : GITHUB_TOKEN, sinon le jeton de « gh auth token ».
+Les variables viennent de l'environnement, puis du fichier .env.
 Dépendances : bibliothèque standard + PyYAML (scripts/requirements-gate.txt).
 """
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import mimetypes
+import os
 import secrets
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 from datetime import date, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import yaml
@@ -59,10 +71,19 @@ PIPELINES = {
     ]),
 }
 TITRE_PAR_OUTIL = {outil: titre for _, tests in PIPELINES.values() for titre, _, _, outil in tests}
+# Artefacts utiles par workflow (et seulement eux : l'exécution « Sécurité » de main porte
+# aussi l'image du webmail, ~400 Mo, inutile ici).
+ARTEFACTS = {wf: sorted({rapport.split("/")[0] for _, _, rapport, _ in tests}) for wf, (_, tests) in PIPELINES.items()}
+DEPOT_DEFAUT = "Adam-Mabrouk/devsecops-webmail"
 
 
 # ------------------------------------------------------------------ utilitaires
+VARIABLES = ("DEFECTDOJO_URL", "DEFECTDOJO_API_KEY", "DD_ADMIN_USER", "DD_ADMIN_PASSWORD", "GITHUB_TOKEN",
+             "GITHUB_DEPOT")
+
+
 def lire_env() -> dict[str, str]:
+    """Fichier .env, surchargé par les variables d'environnement (conteneur defectdojo-sync)."""
     env = {}
     fichier = RACINE / ".env"
     if fichier.exists():
@@ -70,6 +91,7 @@ def lire_env() -> dict[str, str]:
             if "=" in ligne and not ligne.lstrip().startswith("#"):
                 k, v = ligne.split("=", 1)
                 env[k.strip()] = v.strip()
+    env.update({k: os.environ[k] for k in VARIABLES if os.environ.get(k)})
     return env
 
 
@@ -80,8 +102,66 @@ def ecrire_env(cle: str, valeur: str) -> None:
     fichier.write_text("\n".join(lignes) + "\n", encoding="utf-8")
 
 
-def gh(*args: str) -> str:
-    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, encoding="utf-8").stdout
+class SansRedirection(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):   # la redirection est suivie à la main (sans jeton)
+        return None
+
+
+class GitHub:
+    """API REST de GitHub (remplace la CLI gh, absente du conteneur)."""
+
+    def __init__(self, jeton: str, api: str = "https://api.github.com"):
+        self.jeton, self.api = jeton, api.rstrip("/")
+        self.ouvreur = urllib.request.build_opener(SansRedirection)
+
+    @staticmethod
+    def jeton_local(env: dict[str, str]) -> str:
+        if env.get("GITHUB_TOKEN"):
+            return env["GITHUB_TOKEN"]
+        try:
+            return subprocess.run(["gh", "auth", "token"], check=True, capture_output=True, text=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            sys.exit("Jeton GitHub introuvable : définir GITHUB_TOKEN (.env) ou se connecter avec gh auth login")
+
+    def _requete(self, url: str, accept: str = "application/vnd.github+json") -> urllib.request.Request:
+        return urllib.request.Request(url, headers={"Authorization": f"Bearer {self.jeton}", "Accept": accept,
+                                                    "X-GitHub-Api-Version": "2022-11-28",
+                                                    "User-Agent": "sync-defectdojo"})
+
+    def get(self, chemin: str, params: dict | None = None):
+        url = f"{self.api}/{chemin.lstrip('/')}" + ("?" + urllib.parse.urlencode(params) if params else "")
+        with self.ouvreur.open(self._requete(url), timeout=60) as r:
+            return json.load(r)
+
+    def telecharger(self, url: str) -> bytes:
+        """Archive d'un artefact : GitHub répond 302 vers un stockage signé, à appeler SANS le jeton."""
+        try:
+            with self.ouvreur.open(self._requete(url), timeout=120) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code not in (301, 302, 303, 307, 308):
+                raise
+            destination = e.headers["Location"]
+        with urllib.request.urlopen(destination, timeout=600) as r:
+            return r.read()
+
+    def artefacts(self, depot: str, run_id: int | str, noms: list[str], dossier: Path) -> list[str]:
+        """Télécharge et extrait les artefacts demandés (un sous-dossier par artefact, comme gh run download)."""
+        liste = self.get(f"repos/{depot}/actions/runs/{run_id}/artifacts", {"per_page": 100})["artifacts"]
+        recus = []
+        for a in liste:
+            if a["name"] not in noms or a.get("expired"):
+                continue
+            cible = dossier / a["name"]
+            cible.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(io.BytesIO(self.telecharger(a["archive_download_url"]))) as z:
+                for membre in z.namelist():
+                    chemin = (cible / membre).resolve()
+                    if not chemin.is_relative_to(cible.resolve()):   # archive piégée (« ../ »)
+                        raise RuntimeError(f"chemin refusé dans l'artefact {a['name']} : {membre}")
+                z.extractall(cible)
+            recus.append(a["name"])
+        return recus
 
 
 class DefectDojo:
@@ -146,16 +226,19 @@ def encoder_multipart(champs: dict, fichiers: dict) -> tuple[bytes, str]:
 
 
 # ------------------------------------------------------------------ GitHub
-def derniere_execution(depot: str, workflow: str, branche: str) -> dict | None:
-    runs = json.loads(gh("run", "list", "-R", depot, "--workflow", workflow, "--branch", branche, "--status", "completed",
-                         "--limit", "1", "--json", "databaseId,headSha,conclusion,createdAt,event,url"))
-    return runs[0] if runs else None
-
-
-def execution(depot: str, identifiant: str) -> dict:
-    r = json.loads(gh("api", f"repos/{depot}/actions/runs/{identifiant}"))
+def _run(r: dict) -> dict:
     return {"databaseId": r["id"], "headSha": r["head_sha"], "conclusion": r["conclusion"],
             "createdAt": r["created_at"], "event": r["event"], "url": r["html_url"], "headBranch": r["head_branch"]}
+
+
+def derniere_execution(gh: GitHub, depot: str, workflow: str, branche: str) -> dict | None:
+    runs = gh.get(f"repos/{depot}/actions/workflows/{workflow}/runs",
+                  {"branch": branche, "status": "completed", "per_page": 1})["workflow_runs"]
+    return _run(runs[0]) if runs else None
+
+
+def execution(gh: GitHub, depot: str, identifiant: str) -> dict:
+    return _run(gh.get(f"repos/{depot}/actions/runs/{identifiant}"))
 
 
 # ------------------------------------------------------------------ import
@@ -296,33 +379,19 @@ def init_lecteur(dd: DefectDojo, url: str) -> None:
           f"vulnérabilités visibles par ce compte : {lecture['count']}")
 
 
-# ------------------------------------------------------------------ main
-def main() -> int:
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--branche", default="main")
-    p.add_argument("--run-securite", help="exécution de security.yml (défaut : la dernière terminée sur la branche)")
-    p.add_argument("--run-dast", help="exécution de deploy-dast.yml (défaut : la dernière terminée sur la branche)")
-    p.add_argument("--dossier", default="reports/defectdojo")
-    p.add_argument("--exceptions", default="security/exceptions.yml")
-    p.add_argument("--sans-telechargement", action="store_true", help="réimporter les rapports déjà téléchargés")
-    p.add_argument("--init-lecteur", action="store_true", help="créer le compte lecture seule de l'exporter")
-    a = p.parse_args()
-
-    env = lire_env()
+# ------------------------------------------------------------------ synchronisation
+def connecter(env: dict[str, str]) -> tuple[DefectDojo, str]:
     url = env.get("DEFECTDOJO_URL", "http://localhost:8081")
     jeton = env.get("DEFECTDOJO_API_KEY") or DefectDojo.connexion(url, env.get("DD_ADMIN_USER", "admin"),
                                                                      env["DD_ADMIN_PASSWORD"])
-    dd = DefectDojo(url, jeton)
-    if a.init_lecteur:
-        init_lecteur(dd, url)
-        return 0
+    return DefectDojo(url, jeton), url
 
-    depot = json.loads(gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
-    choix = {"security.yml": a.run_securite, "deploy-dast.yml": a.run_dast}
+
+def synchroniser(dd: DefectDojo, gh: GitHub, depot: str, env: dict[str, str], a, runs: dict[str, dict | None]) -> None:
+    """Importe les exécutions données (workflow -> exécution), puis les exceptions."""
     for workflow, (engagement, _) in PIPELINES.items():
-        run = execution(depot, choix[workflow]) if choix[workflow] else derniere_execution(depot, workflow, a.branche)
+        run = runs.get(workflow)
         if not run:
-            print(f"{workflow} : aucune exécution terminée sur {a.branche}")
             continue
         dossier = RACINE / a.dossier / workflow.removesuffix(".yml")
         if not a.sans_telechargement:
@@ -330,7 +399,8 @@ def main() -> int:
                 for f in sorted(dossier.rglob("*"), reverse=True):
                     f.unlink() if f.is_file() else f.rmdir()
             dossier.mkdir(parents=True, exist_ok=True)
-            gh("run", "download", str(run["databaseId"]), "-R", depot, "-D", str(dossier))
+            recus = gh.artefacts(depot, run["databaseId"], ARTEFACTS[workflow], dossier)
+            print(f"{workflow} : artefacts téléchargés : {', '.join(recus) or 'aucun'}")
         print(f"{workflow} : exécution {run['databaseId']} ({run['conclusion']}, commit {run['headSha'][:7]}) "
               f"-> engagement « {engagement} »")
         for ligne in importer(dd, depot, workflow, run, dossier, run.get("headBranch") or a.branche):
@@ -348,6 +418,125 @@ def main() -> int:
             n = dd.appel("GET", "findings/", params={"test__engagement__product": produit["id"], "active": "true",
                                                     "duplicate": "false", "severity": sev, "limit": 1})["count"]
             print(f"  {sev:8} {n}")
+
+
+# ------------------------------------------------------------------ mode automatique (--boucle)
+class EtatBoucle:
+    """Exécutions déjà importées et métriques Prometheus du mode automatique (:9121/metrics)."""
+
+    def __init__(self, fichier: Path):
+        self.fichier = fichier
+        self.importes: dict[str, int] = json.loads(fichier.read_text(encoding="utf-8")) if fichier.exists() else {}
+        self.verrou = threading.Lock()
+        self.total = {"importe": 0, "erreur": 0}
+        self.derniere_verification = 0.0
+        self.dernier_import = 0.0
+
+    def sauver(self) -> None:
+        self.fichier.parent.mkdir(parents=True, exist_ok=True)
+        self.fichier.write_text(json.dumps(self.importes, indent=2), encoding="utf-8")
+
+    def metriques(self) -> str:
+        with self.verrou:
+            l = ["# HELP defectdojo_sync_total Synchronisations automatiques vers DefectDojo, par résultat.",
+                 "# TYPE defectdojo_sync_total counter"]
+            l += [f'defectdojo_sync_total{{resultat="{k}"}} {v}' for k, v in sorted(self.total.items())]
+            l += ["# HELP defectdojo_sync_verification_timestamp_seconds Dernière vérification réussie de GitHub.",
+                  "# TYPE defectdojo_sync_verification_timestamp_seconds gauge",
+                  f"defectdojo_sync_verification_timestamp_seconds {self.derniere_verification}",
+                  "# HELP defectdojo_sync_import_timestamp_seconds Dernier import réussi dans DefectDojo.",
+                  "# TYPE defectdojo_sync_import_timestamp_seconds gauge",
+                  f"defectdojo_sync_import_timestamp_seconds {self.dernier_import}",
+                  "# HELP defectdojo_sync_execution Dernière exécution importée, par workflow (identifiant GitHub).",
+                  "# TYPE defectdojo_sync_execution gauge"]
+            l += [f'defectdojo_sync_execution{{workflow="{wf}"}} {rid}' for wf, rid in sorted(self.importes.items())]
+            return "\n".join(l) + "\n"
+
+
+def nouvelles_executions(gh: GitHub, depot: str, branche: str, importes: dict[str, int]) -> dict[str, dict]:
+    """Workflows dont la dernière exécution terminée sur la branche n'a pas encore été importée."""
+    nouvelles = {}
+    for workflow in PIPELINES:
+        run = derniere_execution(gh, depot, workflow, branche)
+        if run and importes.get(workflow) != run["databaseId"]:
+            nouvelles[workflow] = run
+    return nouvelles
+
+
+def boucle(a, env: dict[str, str], gh: GitHub, depot: str) -> int:
+    etat = EtatBoucle(RACINE / a.dossier / "etat-synchronisation.json")
+
+    class Gestionnaire(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            corps = etat.metriques().encode()
+            self.send_response(200 if self.path == "/metrics" else 404)
+            self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(corps if self.path == "/metrics" else b"")
+
+        def log_message(self, *args):
+            pass
+
+    serveur = ThreadingHTTPServer(("0.0.0.0", a.port_metriques), Gestionnaire)
+    threading.Thread(target=serveur.serve_forever, daemon=True).start()
+    print(f"Synchronisation automatique : {depot} (branche {a.branche}), toutes les {a.boucle} s", flush=True)
+    while True:
+        try:
+            nouvelles = nouvelles_executions(gh, depot, a.branche, etat.importes)
+            etat.derniere_verification = time.time()
+            if nouvelles:
+                print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "nouvelles exécutions : " +
+                      ", ".join(f"{wf} {r['databaseId']}" for wf, r in nouvelles.items()), flush=True)
+                dd, _ = connecter(env)
+                synchroniser(dd, gh, depot, env, a, nouvelles)
+                etat.importes.update({wf: r["databaseId"] for wf, r in nouvelles.items()})
+                etat.sauver()
+                with etat.verrou:
+                    etat.total["importe"] += 1
+                    etat.dernier_import = time.time()
+        except (urllib.error.URLError, OSError, KeyError, ValueError, RuntimeError, zipfile.BadZipFile, SystemExit) as e:
+            with etat.verrou:
+                etat.total["erreur"] += 1
+            print(f"synchronisation en échec : {type(e).__name__}: {e}", flush=True)
+        sys.stdout.flush()
+        time.sleep(a.boucle)
+
+
+# ------------------------------------------------------------------ main
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--branche", default="main")
+    p.add_argument("--run-securite", help="exécution de security.yml (défaut : la dernière terminée sur la branche)")
+    p.add_argument("--run-dast", help="exécution de deploy-dast.yml (défaut : la dernière terminée sur la branche)")
+    p.add_argument("--dossier", default="reports/defectdojo")
+    p.add_argument("--exceptions", default="security/exceptions.yml")
+    p.add_argument("--sans-telechargement", action="store_true", help="réimporter les rapports déjà téléchargés")
+    p.add_argument("--init-lecteur", action="store_true", help="créer le compte lecture seule de l'exporter")
+    p.add_argument("--boucle", type=int, metavar="SECONDES",
+                   help="mode automatique : vérifie GitHub toutes les N secondes et importe les nouvelles exécutions")
+    p.add_argument("--port-metriques", type=int, default=9121, help="port des métriques en mode --boucle")
+    a = p.parse_args()
+
+    env = lire_env()
+    if a.init_lecteur:
+        dd, url = connecter(env)
+        init_lecteur(dd, url)
+        return 0
+
+    gh = GitHub(GitHub.jeton_local(env))
+    depot = env.get("GITHUB_DEPOT", DEPOT_DEFAUT)
+    if a.boucle:
+        return boucle(a, env, gh, depot)
+
+    dd, _ = connecter(env)
+    choix = {"security.yml": a.run_securite, "deploy-dast.yml": a.run_dast}
+    runs = {}
+    for workflow in PIPELINES:
+        runs[workflow] = (execution(gh, depot, choix[workflow]) if choix[workflow]
+                          else derniere_execution(gh, depot, workflow, a.branche))
+        if not runs[workflow]:
+            print(f"{workflow} : aucune exécution terminée sur {a.branche}")
+    synchroniser(dd, gh, depot, env, a, runs)
     return 0
 
 

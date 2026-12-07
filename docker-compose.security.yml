@@ -165,6 +165,33 @@ services:
     networks: [defectdojo, webmail]
     mem_limit: 64m
 
+  # Synchronisation automatique (phase 10 bis) : toutes les 5 minutes, toute nouvelle exécution
+  # terminée de security.yml ou deploy-dast.yml sur main est importée dans DefectDojo
+  # (scripts/sync_defectdojo.py --boucle 300). Jeton GitHub de lecture (artefacts) dans .env.
+  # Sur webmail-net aussi : Prometheus lit ses métriques (dernière vérification, imports).
+  defectdojo-sync:
+    build:
+      context: .
+      dockerfile: security/defectdojo-sync/Dockerfile
+    image: webmail-devsecops/defectdojo-sync:1.0.0
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    depends_on:
+      nginx: {condition: service_healthy}
+    environment:
+      DEFECTDOJO_URL: http://defectdojo:8080
+      DD_ADMIN_USER: ${DD_ADMIN_USER:-admin}
+      DD_ADMIN_PASSWORD: ${DD_ADMIN_PASSWORD:?Définir DD_ADMIN_PASSWORD dans .env}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:?Définir GITHUB_TOKEN dans .env (lecture des artefacts GitHub Actions)}
+      GITHUB_DEPOT: Adam-Mabrouk/devsecops-webmail
+    volumes:
+      - ./security/exceptions.yml:/config/exceptions.yml:ro
+      - defectdojo_sync:/donnees     # rapports téléchargés, exécutions déjà importées
+    networks: [defectdojo, webmail]
+    mem_limit: 256m
+
 networks:
   defectdojo:
     name: defectdojo-net
@@ -173,6 +200,7 @@ networks:
     external: true     # créé par docker-compose.app.yml
 
 volumes:
+  defectdojo_sync: {}
   defectdojo_postgres: {}
   defectdojo_media: {}
   defectdojo_redis: {}

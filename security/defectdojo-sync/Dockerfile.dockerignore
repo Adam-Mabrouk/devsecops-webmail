@@ -1,0 +1,4 @@
+# Contexte réduit au strict nécessaire (la racine contient reports/, plusieurs Go d'images).
+*
+!scripts/sync_defectdojo.py
+!security/defectdojo-sync/requirements.txt
