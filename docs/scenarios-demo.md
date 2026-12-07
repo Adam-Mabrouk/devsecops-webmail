@@ -63,7 +63,7 @@ La durée de chaque étape est enregistrée dans `reports/demo/chrono-*.md`.
 - [ ] `gh auth status` : connecté. `.env` complet (`GITHUB_TOKEN`, `DD_ADMIN_PASSWORD`, `ALERT_MAILBOX_PASSWORD`, `TEST_USER_*`).
 - [ ] Une répétition complète : `--preparer`, puis la démonstration avec Entrée, puis `remise_a_zero_demo.py` (≈ 15 min pour la PR de retrait). Compter 1 h en tout.
 - [ ] Navigateur : onglets connectés et ouverts à l'avance sur GitHub (compte du dépôt), Grafana (admin), DefectDojo (admin) et Roundcube (`alertes@webmail.local`). Zoom 125 % pour le vidéoprojecteur.
-- [ ] Plan B prêt : `docs/captures/` copié sur une clé USB, avec `docs/rapport.md` exporté en PDF.
+- [ ] Plan B prêt : `docs/captures/` copié sur une clé USB, avec `docs/rapport.pdf` et `docs/guide-soutenance.md`.
 - [ ] Veille Windows désactivée sur secteur : une veille fige Docker.
 
 ## Checklist 1 heure avant

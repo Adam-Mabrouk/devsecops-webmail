@@ -12,7 +12,7 @@ Chaque exigence du cahier des charges, avec le fichier qui la réalise ou la pro
 
 Les pages GitHub réservées aux utilisateurs connectés (14, 19, 20, 21, 22, 28, 30) sont de vraies captures, prises connecté (`scripts/captures_github.py --connecte`). La 67 est une reconstitution à partir de l'API.
 
-Mise à jour : phase 11 (7 décembre 2026).
+Mise à jour : phase 12 (7 décembre 2026).
 
 ---
 
@@ -92,16 +92,16 @@ Voir `docs/rapport.md`, phase 11, et `docs/scenarios-demo.md`.
 
 | # | Livrable | Preuve | État |
 |---|---|---|---|
-| 1 | Architecture technique (+ justification) | `docs/architecture.md` (schéma Mermaid, justification des choix), `docs/rapport.md` § 2 | ✅ |
+| 1 | Architecture technique (+ justification) | `docs/architecture.md` (schéma Mermaid, justification des choix), `docs/rapport.md` § 3 (schéma complet, justification de chaque outil et alternatives écartées) | ✅ |
 | 2 | Fichiers de configuration des pipelines et intégration des outils | `.github/workflows/*.yml`, `scripts/security_gate.py`, `scripts/sync_defectdojo.py`, `scripts/zap_sarif.py` | ✅ |
 | 3 | Configuration SAST, DAST, SCA, Secret Scanning | `security/` (semgrep, zap, gitleaks.toml, policy.yml, exceptions.yml), `.semgrepignore` | ✅ |
 | 4 | Configuration des collecteurs, métriques, logs et traces | `observability/` (prometheus, alloy, loki, tempo, otel-collector, blackbox), `traefik/` | ✅ |
 | 5 | Tableaux de bord de sécurité, disponibilité et performances | `observability/grafana/dashboards/*.json` (générés), captures 05–07, 39, 60 | ✅ |
 | 6 | Règles de déclenchement et démonstration des notifications | `observability/prometheus/*.rules.yml` (+ tests), `observability/alertmanager/`, `docs/runbooks/` ; e-mails (11, 12, 34, 36, 45, 49, 55, 63) ; issues GitHub (64, 65) | ✅ |
-| 7 | Documentation de l'architecture, des choix, des configurations et des résultats | `docs/architecture.md`, `docs/configurations.md`, `docs/resultats.md`, `docs/rapport.md`, `docs/scenarios-demo.md`, `README.md` | 🟡 |
+| 7 | Documentation de l'architecture, des choix, des configurations et des résultats | `docs/architecture.md`, `docs/configurations.md`, `docs/resultats.md`, `docs/rapport.md` (+ `rapport.docx`, `rapport.pdf`), `docs/guide-soutenance.md`, `docs/scenarios-demo.md`, `README.md` | ✅ |
 | 8 | Présentation pratique des scénarios de validation | `docs/scenarios-demo.md` (déroulé de soutenance en 15 min, checklists, plan B), `scripts/demo_soutenance.py`, `scripts/remise_a_zero_demo.py` ; répétition chronométrée | 🟡 |
 
-- **Livrable 7 (🟡).** La documentation est tenue à jour phase par phase. La relecture d'ensemble et la mise en forme finale sont l'objet de la **phase 12**.
+- **Livrable 7 (✅, phase 12).** Rapport consolidé et restructuré (titre, sommaire, problématique, architecture, phases, résultats chiffrés, conformité, limites, conclusion), versions Word et PDF générées et contrôlées par `scripts/generer_rapport.py`, guide de soutenance, README vérifié.
 - **Livrable 8 (🟡).** La démonstration en direct est prête, guidée et répétée (15 min). Reste le support de présentation (diapositives), hors dépôt.
 
 ---
@@ -110,7 +110,7 @@ Voir `docs/rapport.md`, phase 11, et `docs/scenarios-demo.md`.
 
 | Sujet | Constat | Suite proposée |
 |---|---|---|
-| Présentation (livrable 8) | Hors dépôt | Support à préparer à partir de `docs/rapport.md` |
+| Présentation (livrable 8) | Support de diapositives hors dépôt | À préparer à partir de `docs/rapport.md` et de `docs/guide-soutenance.md` |
 | Mémoire de l'hôte | Pendant la répétition, l'hôte Windows était à 86 % de RAM avec les 4 piles et un k6 (la VM Docker n'en utilisait que 24 %) | Fermer les autres applications avant la soutenance (checklist de `scenarios-demo.md`) |
 | Dépendance au réseau | Coupure DNS de ~10 min vers ghcr.io pendant la répétition : le déploiement a attendu | L'agent réessaie seul ; plan B avec les captures de la répétition |
 | SLO 99 % sur 30 jours | Le parcours synthétique ne tourne que depuis la phase 10 bis : le SLI « 30 jours » couvre quelques heures, dont les pannes provoquées pour les démonstrations (budget négatif, capture 60) | Valeur significative après plusieurs jours de fonctionnement ; remise à zéro possible en supprimant les séries `k6_synthetique_*` |

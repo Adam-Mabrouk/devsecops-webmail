@@ -1,78 +1,311 @@
-# Rapport de projet — Plateforme intégrée DevSecOps + Observabilité pour un webmail
+<div align="center">
 
-> Rapport consolidé, mis à jour à la fin de chaque phase. Le détail des fichiers est dans [configurations.md](configurations.md), la justification des choix dans [architecture.md](architecture.md), les mesures brutes dans [resultats.md](resultats.md) et le déroulé de la démonstration dans [scenarios-demo.md](scenarios-demo.md).
+# Plateforme intégrée DevSecOps et observabilité pour un webmail
 
-## 1. Objectif
+### Sécuriser la chaîne CI/CD et superviser en production le webmail Roundcube
 
-Construire **une seule plateforme** qui réunit :
+**Rapport de projet**
 
-1. la **sécurité applicative dans la chaîne CI/CD** : analyse statique (SAST), analyse des dépendances (SCA), détection de secrets, scan d'images, analyse dynamique (DAST), politique de blocage ;
-2. l'**observabilité** de l'application déployée : métriques, logs, traces, tableaux de bord, alertes, tests de charge.
+**Adam Mabrouk** — Polytechnicien
 
-Les deux moitiés partagent la même architecture : la pipeline produit des métriques de sécurité (`security_findings`, `security_pipeline_status`) qui arrivent dans le même Prometheus, le même Grafana et le même Alertmanager que les métriques de production. Le tableau de bord *Sécurité* montre côte à côte les vulnérabilités trouvées dans le code et les attaques observées en production (force brute).
+Décembre 2026 — soutenance du mercredi 9 décembre 2026
 
-L'application cible est **Roundcube**, un webmail PHP open source très déployé, donc une cible réaliste pour les outils de sécurité.
+Dépôt : [github.com/Adam-Mabrouk/devsecops-webmail](https://github.com/Adam-Mabrouk/devsecops-webmail)
 
-## 2. Architecture d'ensemble
+</div>
+
+<!-- saut-de-page -->
+
+## Sommaire
+
+<!-- sommaire -->
+- [1. Introduction et problématique](#1-introduction-et-problématique)
+  - [1.1 Contexte](#11-contexte)
+  - [1.2 Problématique](#12-problématique)
+  - [1.3 Démarche](#13-démarche)
+- [2. Objectifs](#2-objectifs)
+  - [2.1 Les sept capacités attendues](#21-les-sept-capacités-attendues)
+  - [2.2 Objectifs mesurables que je me suis fixés](#22-objectifs-mesurables-que-je-me-suis-fixés)
+- [3. Architecture](#3-architecture)
+  - [3.1 Vue d'ensemble](#31-vue-densemble)
+  - [3.2 Composants et versions](#32-composants-et-versions)
+  - [3.3 Justification des choix et alternatives écartées](#33-justification-des-choix-et-alternatives-écartées)
+  - [3.4 Réseaux et exposition](#34-réseaux-et-exposition)
+- [4. Réalisation par phase](#4-réalisation-par-phase)
+  - [4.1 Phase 1 — Initialisation](#41-phase-1--initialisation)
+  - [4.2 Phase 2 — Application](#42-phase-2--application)
+  - [4.3 Phase 3 — Observabilité](#43-phase-3--observabilité)
+  - [4.4 Phase 4 — Tableaux de bord](#44-phase-4--tableaux-de-bord)
+  - [4.5 Phase 5 — Alerting](#45-phase-5--alerting)
+  - [4.6 Phase 6 — Pipeline de sécurité](#46-phase-6--pipeline-de-sécurité)
+  - [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques)
+  - [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap)
+  - [4.9 Phase 9 — DefectDojo : relier la sécurité à l'observabilité](#49-phase-9--defectdojo--relier-la-sécurité-à-lobservabilité)
+  - [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6)
+  - [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges)
+  - [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout)
+  - [4.13 Phase 12 — Documentation finale](#413-phase-12--documentation-finale)
+- [5. Résultats chiffrés](#5-résultats-chiffrés)
+  - [5.1 Réduction des vulnérabilités](#51-réduction-des-vulnérabilités)
+  - [5.2 Tests de charge : avant et après les corrections](#52-tests-de-charge--avant-et-après-les-corrections)
+  - [5.3 Délais de détection et d'alerte](#53-délais-de-détection-et-dalerte)
+  - [5.4 Chaîne push → production](#54-chaîne-push--production)
+  - [5.5 Démonstration de bout en bout](#55-démonstration-de-bout-en-bout)
+  - [5.6 Volume de la plateforme](#56-volume-de-la-plateforme)
+- [6. Conformité au cahier des charges](#6-conformité-au-cahier-des-charges)
+- [7. Limites et risques acceptés](#7-limites-et-risques-acceptés)
+  - [7.1 Risques acceptés (décisions tracées)](#71-risques-acceptés-décisions-tracées)
+  - [7.2 Limites connues](#72-limites-connues)
+- [8. Conclusion et perspectives](#8-conclusion-et-perspectives)
+  - [8.1 Bilan](#81-bilan)
+  - [8.2 Ce que le projet m'a appris](#82-ce-que-le-projet-ma-appris)
+  - [8.3 Perspectives](#83-perspectives)
+- [Annexe A — Index des captures](#annexe-a--index-des-captures)
+<!-- /sommaire -->
+
+<!-- saut-de-page -->
+
+## 1. Introduction et problématique
+
+### 1.1 Contexte
+
+Un webmail concentre des données sensibles : identifiants, correspondance, pièces jointes, carnets d'adresses. Il est exposé sur Internet et affiche du contenu venu de l'extérieur (le HTML des e-mails reçus). **Roundcube**, le webmail open source en PHP retenu ici, est très déployé (hébergeurs, universités, administrations). Il a déjà été attaqué en conditions réelles : la faille XSS CVE-2023-5631 a été exploitée par le groupe Winter Vivern en 2023, et la CVE-2025-49113 (exécution de code après authentification, par désérialisation) a été publiée en 2025. C'est une cible réaliste pour des outils de sécurité.
+
+Dans la plupart des organisations, deux mondes coexistent sans se parler :
+
+- la **sécurité applicative** vit dans la chaîne CI/CD : analyses de code, de dépendances, de secrets, d'images, puis tests d'intrusion automatisés ;
+- l'**observabilité** vit en production : métriques, journaux, traces, tableaux de bord, alertes.
+
+Chacun a ses outils, ses tableaux de bord et ses canaux d'alerte. Une vulnérabilité critique trouvée par la pipeline reste dans un rapport que personne ne lit. Une attaque par force brute observée en production n'est pas reliée au code qui l'a permise. Une version qui casse la connexion des utilisateurs est déployée parce que « la pipeline est verte ».
+
+### 1.2 Problématique
+
+> **Comment construire une plateforme unique qui empêche une vulnérabilité d'atteindre la production, puis qui détecte, mesure et signale ce qui se passe une fois l'application déployée, avec une même chaîne de décision et de notification pour la sécurité et pour l'exploitation ?**
+
+Cette question en contient plusieurs :
+
+- **Décider** : à partir de quand une vulnérabilité doit-elle bloquer une modification ? Comment accepter un risque sans l'oublier ?
+- **Contraindre** : comment garantir qu'aucune modification n'atteint `main`, puis la production, sans être passée par les contrôles, y compris pour le propriétaire du dépôt ?
+- **Voir** : comment savoir, du point de vue de l'utilisateur, que le webmail fonctionne vraiment, et pas seulement qu'il répond HTTP 200 ?
+- **Relier** : comment faire en sorte qu'une vulnérabilité critique et une panne de production suivent le même chemin jusqu'à la personne d'astreinte ?
+
+### 1.3 Démarche
+
+Le projet a été mené en 12 phases successives (plus une phase 10 bis de mise en conformité), chacune validée avant de passer à la suivante, avec ses tests, ses captures et sa mise à jour de ce rapport. Tout tourne en local avec Docker Compose sur un poste Windows, et le code est hébergé sur GitHub, dont la branche `main` est protégée.
+
+## 2. Objectifs
+
+### 2.1 Les sept capacités attendues
+
+| # | Capacité attendue (cahier des charges) | Réponse apportée |
+|---|---|---|
+| 1 | Automatiser les contrôles de sécurité pendant le développement | `security.yml` à chaque push, chaque pull request et chaque lundi : Gitleaks, Semgrep, Trivy fs et image, job « Tests » ; `deploy-dast.yml` (OWASP ZAP) |
+| 2 | Détecter les vulnérabilités du code, des dépendances et de l'application déployée | SAST (Semgrep + règles maison), SCA (Trivy), secrets (Gitleaks), DAST (ZAP, avec et sans session) |
+| 3 | Surveiller en continu le fonctionnement après déploiement | Sondes blackbox (contenu de page, IMAP, SMTP), parcours synthétique chaque minute, contrôle de santé après chaque déploiement |
+| 4 | Collecter et analyser métriques, logs et traces | Prometheus, Loki (via Alloy), Tempo (via OpenTelemetry Collector), corrélés dans Grafana |
+| 5 | Mesurer l'expérience utilisateur et les performances | Apdex, SLO 99 % et budget d'erreur ; tests de charge k6 (smoke, charge, stress, pic) |
+| 6 | Détecter les anomalies et alerter | 30 règles (seuils fixes, référence dynamique, prévisions, SLO) → Alertmanager → e-mail + issue GitHub, 30 runbooks |
+| 7 | Appliquer une politique de blocage selon la criticité | `policy.yml` + `security_gate.py` : Critical → blocage, High > 3 → blocage, Medium → avertissement ; exceptions datées ; `main` protégée |
+
+### 2.2 Objectifs mesurables que je me suis fixés
+
+- **Aucune modification sur `main` sans contrôle** : trois checks obligatoires (security gate, gate DAST, tests), administrateurs compris.
+- **Bloquer ce qui est corrigeable, suivre le reste** : 0 vulnérabilité corrigeable dans l'image, chaque risque accepté nominatif, justifié et daté.
+- **Une seule chaîne d'alerte** : une vulnérabilité critique et une panne du webmail arrivent dans la même boîte, par le même Alertmanager.
+- **Détecter en quelques minutes** : moins de 2 min pour une panne franche, moins de 5 min entre un push vulnérable et l'e-mail d'alerte.
+- **Livrer en continu et sans risque** : du push à la production en moins de 10 min, retour arrière automatique si les sondes échouent.
+- **Connaître les limites de l'application** : point de rupture mesuré, goulot identifié, amélioration vérifiée par un second test identique.
+
+## 3. Architecture
+
+### 3.1 Vue d'ensemble
+
+La chaîne CI/CD (en haut) et l'application observée (en bas) se rejoignent dans Prometheus, Grafana et Alertmanager. Le lien entre les deux moitiés est DefectDojo et son exporter de métriques : une vulnérabilité devient une métrique, comme une latence.
+
+Vue d'ensemble, en cinq blocs :
 
 ```mermaid
-flowchart LR
-    dev[Développeur] -->|push / PR| gh[GitHub Actions]
-    gh --> sec[Gitleaks · Semgrep · Trivy fs · Trivy image]
-    sec --> gate{security-gate<br/>policy.yml}
-    gate -->|OK| dast[deploy-dast.yml<br/>pile dans le runner + ZAP]
-    dast --> gate2{gate DAST<br/>profil dast}
-    zap[ZAP local] -.->|attaque| tr
-    subgraph app[Application — webmail-net]
-        tr[Traefik :8080] --> rc[Roundcube] --> pg[(PostgreSQL)]
-        rc --> gm[GreenMail SMTP/IMAP]
+flowchart TB
+    dev([Développeur]) -->|push, pull request| sec
+    subgraph CI["1 · Chaîne CI/CD : GitHub Actions, main protégée"]
+        direction LR
+        sec["security.yml<br/>Gitleaks · Semgrep · Trivy<br/>Tests · security gate"] --> dast["deploy-dast.yml<br/>OWASP ZAP · gate DAST"] --> pub["publication.yml<br/>image signée (cosign)"]
     end
-    tr -->|métriques| prom[(Prometheus)]
-    tr -->|traces OTLP| otel[OTel Collector] --> tempo[(Tempo)]
-    app -->|logs| alloy[Alloy] --> loki[(Loki)]
-    prom & loki & tempo --> graf[Grafana]
-    prom --> am[Alertmanager] -->|e-mail| gm
-    gh -->|artefacts, toutes les 5 min| sync[defectdojo-sync] --> dd[(DefectDojo)]
-    dd --> exp[security-exporter] --> prom
-    gh -->|API publique| exp
-    gate2 -->|OK sur main| pub[publication.yml<br/>image signée cosign] --> ghcr[(ghcr.io)]
-    ghcr -->|pull, signature vérifiée| agent[Agent de déploiement] -->|déploie / retour arrière| rc
-    agent -->|annotations| graf
-    synth[Parcours synthétique k6<br/>1 / min] --> tr
-    synth -->|Apdex, SLO| prom
-    am -->|critical| inc[incidents-github] -->|issue ouverte / fermée| gh
+    pub --> ghcr[(ghcr.io)] --> agent["2 · Agent de déploiement<br/>signature · sondes · retour arrière"]
+    subgraph PROD["3 · Production : réseau webmail-net"]
+        direction LR
+        tr[Traefik :8080] --> rc[Roundcube] --> pg[(PostgreSQL)]
+        rc --> gm[GreenMail<br/>SMTP · IMAP]
+    end
+    agent -->|déploie| rc
+    k6["k6 : tests de charge<br/>et parcours synthétique"] --> tr
+    subgraph OBS["4 · Observabilité"]
+        direction LR
+        prom[(Prometheus)]
+        loki[(Loki)]
+        tempo[(Tempo)]
+        graf[Grafana]
+        am[Alertmanager]
+    end
+    subgraph VULN["5 · Gestion des vulnérabilités"]
+        direction LR
+        dd[(DefectDojo)] --> exp[security-exporter]
+    end
+    PROD -->|métriques · logs · traces| OBS
+    sec & dast -.->|rapports| dd
+    exp -->|vulnérabilités = métriques| prom
+    am -->|e-mail alertes@| gm
+    am -->|issue « incident »| CI
 ```
 
-Phase 10 bis : le schéma se referme. La pipeline ne s'arrête plus au rapport DAST : une image **signée** est publiée, puis déployée par un agent qui la vérifie et revient en arrière si les sondes échouent. La production est mesurée du point de vue de l'utilisateur (parcours synthétique), et un incident critique revient dans GitHub sous forme d'issue.
+Schéma complet, avec tous les composants et tous les flux (le même que dans [architecture.md](architecture.md)) :
+
+<!-- saut-de-page -->
+
+```mermaid
+flowchart TB
+    dev[Développeur] -->|push / PR| gh
+
+    subgraph github[GitHub — dépôt public, main protégée]
+        gh[GitHub Actions]
+        gh --> sec["security.yml<br/>Gitleaks · Semgrep · Trivy fs · Trivy image"]
+        sec --> gate{"security_gate.py<br/>policy.yml + exceptions.yml"}
+        gate -->|réussite sur main| dast["deploy-dast.yml<br/>pile dans le runner + OWASP ZAP"]
+        dast --> gate2{gate DAST<br/>profil dast}
+        gate & gate2 -->|SARIF| cs[Onglet Security]
+        gate -.->|check obligatoire| pr[Fusion de la PR]
+        tests["Job Tests<br/>pytest · promtool · amtool · Semgrep --test · test fonctionnel"] -.->|check obligatoire| pr
+        gate2 -->|réussite sur main| pub["publication.yml<br/>image signée (cosign, OIDC)"]
+        pub --> ghcr[(ghcr.io)]
+        issues[Issues « incident »]
+    end
+
+    subgraph secu[Pile sécurité — docker-compose.security.yml]
+        sync["defectdojo-sync<br/>(toutes les 5 min)"] -->|reimport-scan| dd[("DefectDojo<br/>127.0.0.1:8081")]
+        dd -->|API, compte non admin| exp[security-exporter]
+    end
+    gh -->|artefacts| sync
+    gh -->|API publique : statut, date, durée| exp
+
+    subgraph app[Pile applicative — webmail-net]
+        user[Utilisateurs] -->|:8080| tr[Traefik] --> rc[Roundcube] --> pg[(PostgreSQL)]
+        rc --> gm[GreenMail<br/>SMTP + IMAP]
+    end
+    zap[ZAP local] -.->|attaque| tr
+    k6[k6] -.->|charge| tr
+    synth["Parcours synthétique k6<br/>connexion → boîte → ouverture → envoi, 1 / min"] --> tr
+
+    subgraph deploiement[Livraison — docker-compose.deploiement.yml]
+        agent["Agent de déploiement<br/>(pull, cosign verify, sondes, retour arrière)"] --> proxy[docker-socket-proxy<br/>réseau interne]
+    end
+    ghcr -->|nouvelle empreinte de :main| agent
+    proxy -->|docker compose up roundcube| rc
+
+    subgraph obs[Pile observabilité — 127.0.0.1]
+        prom[(Prometheus)]
+        loki[(Loki)]
+        tempo[(Tempo)]
+        graf[Grafana<br/>Infrastructure · Application · Sécurité<br/>Tests de charge · Expérience utilisateur]
+        am[Alertmanager]
+        inc[incidents-github]
+    end
+    synth -->|remote write : Apdex, SLO| prom
+    agent -->|annotations| graf
+    am -->|critical| inc -->|API GitHub| issues
+    tr -->|métriques| prom
+    tr -->|traces OTLP| otel[OTel Collector] --> tempo
+    app -->|logs| alloy[Alloy] --> loki
+    ne[node_exporter · cAdvisor · blackbox] --> prom
+    exp -->|security_findings, security_pipeline_*| prom
+    k6 -->|remote write| prom
+    prom & loki & tempo --> graf
+    prom --> am -->|e-mail alertes@| gm
+```
+
+Le parcours d'une modification, de bout en bout :
+
+1. le développeur pousse une branche et ouvre une pull request ;
+2. `security.yml` analyse le code, les dépendances, les secrets et l'image ; la **security gate** applique la politique ; le job « Tests » vérifie la plateforme elle-même ;
+3. `deploy-dast.yml` démarre la pile dans le runner et l'attaque avec ZAP ; la **gate DAST** applique la même politique ;
+4. si les trois checks obligatoires sont verts, la PR peut être fusionnée ; la même chaîne repart sur `main` ;
+5. `publication.yml` publie **l'image exacte qui a été analysée**, la signe (cosign), et l'agent de déploiement la vérifie, la déploie, la juge avec les sondes de la supervision et revient en arrière si besoin ;
+6. en production, les métriques, les logs et les traces arrivent dans Grafana ; les alertes partent par Alertmanager (e-mail et issue GitHub) ;
+7. en parallèle, `defectdojo-sync` importe les rapports dans DefectDojo, et le `security-exporter` transforme les vulnérabilités en métriques : le tableau de bord Sécurité et l'alerte « vulnérabilité critique » utilisent la même chaîne que la production.
+
+### 3.2 Composants et versions
+
+Toutes les images sont épinglées par version (et par empreinte sha256 dans les workflows) ; un test du job « Tests » refuse toute image `latest`.
 
 | Couche | Outils (versions épinglées) |
 |---|---|
-| Application | Traefik v3.8.0, Roundcube 1.7.7 (image du projet), PostgreSQL 17.12, GreenMail 2.1.16 |
+| Application | Traefik v3.8.0, Roundcube 1.7.7 (image du projet, durcie), PostgreSQL 17.12, GreenMail 2.1.16 (+ JMX exporter 1.7.0) |
 | Métriques | Prometheus v3.16.0, node_exporter v1.13.1, cAdvisor v0.61.1, blackbox_exporter v0.29.1 |
 | Logs | Loki 3.7.11, Grafana Alloy v1.22.0, docker-socket-proxy v0.4.2 (lecture seule) |
 | Traces | OpenTelemetry Collector 0.166.0, Tempo 2.10.10 |
-| Visualisation et alertes | Grafana 13.3.2, Alertmanager v0.35.1 |
-| CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0 (phase 6), OWASP ZAP 2.17.1 (phase 8) |
-| Tests de charge | k6 2.4.0, en conteneur, métriques vers Prometheus par remote write (phase 10) |
-| Livraison continue (phase 10 bis) | ghcr.io, cosign v3.1.6 (signature sans clé, Sigstore), agent Python 3.13.18 + docker CLI 29.10.1 + compose v5.8.0 |
-| Gestion des vulnérabilités | DefectDojo 3.5.400 (PostgreSQL 18.6, Valkey 9.1.2), security-exporter 1.0.0 (Python 3.13.18) (phase 9) |
+| Visualisation et alertes | Grafana 13.3.2, Alertmanager v0.35.1, webhook `incidents-github` (Python 3.13.18) |
+| CI/CD et sécurité | GitHub Actions, Gitleaks 8.30.1, Semgrep 1.188.0, Trivy 0.77.0, OWASP ZAP 2.17.1 |
+| Gestion des vulnérabilités | DefectDojo 3.5.400 (PostgreSQL 18.6, Valkey 9.1.2), `defectdojo-sync` 1.1.0, `security-exporter` 1.0.0 |
+| Tests de charge et parcours synthétique | k6 2.4.0, en conteneur, métriques vers Prometheus par remote write |
+| Livraison continue | ghcr.io, cosign v3.1.6 (signature sans clé, Sigstore), agent Python 3.13.18 + docker CLI 29.10.1 + compose v5.8.0 |
 
-## 3. Déroulement par phase
+### 3.3 Justification des choix et alternatives écartées
 
-### Phase 1 — Initialisation
+| Besoin | Outil retenu | Pourquoi ce choix | Alternatives écartées, et pourquoi |
+|---|---|---|---|
+| Application cible | **Roundcube** 1.7.7 | Webmail PHP très déployé, image Docker officielle, historique de CVE réelles : cible réaliste pour SAST, SCA et DAST | SquirrelMail (abandonné) ; SnappyMail (moins répandu) ; application volontairement vulnérable type DVWA (pas réaliste) |
+| Base de données | **PostgreSQL** 17 | Vrai serveur, supervisable, comportement réaliste sous charge (`max_connections`) | SQLite (fichier local, pas de serveur à observer) ; MariaDB (équivalent, sans avantage ici) |
+| Serveur mail | **GreenMail** 2.1.16 | SMTP **et** IMAP en un conteneur ; Roundcube authentifie par IMAP ; comptes créés au démarrage | MailHog (SMTP seulement, pas d'IMAP) ; Postfix + Dovecot (production, configuration bien plus lourde : retenu en perspective) |
+| Reverse proxy | **Traefik** v3.8 | Apporte sans toucher à Roundcube les trois signaux : métriques Prometheus avec histogrammes de latence, traces OpenTelemetry, logs d'accès JSON ; configuration par fichier, sans socket Docker | Nginx open source (ni histogrammes ni traces sans module tiers) ; instrumenter PHP (extension OpenTelemetry à maintenir dans l'image) |
+| CI/CD | **GitHub Actions** | Code déjà sur GitHub ; SARIF affiché dans l'onglet Security ; checks obligatoires par la protection de branche ; gratuit pour un dépôt public | GitLab CI (autre plateforme) ; Jenkins (serveur supplémentaire à maintenir et à sécuriser) |
+| SAST | **Semgrep** 1.188 | Règles lisibles en YAML ; règles maison pour l'API Roundcube, testées par `semgrep --test` ; sortie SARIF | CodeQL (ne prend pas en charge PHP) ; SonarQube (serveur à héberger, règles de sécurité limitées en édition gratuite) |
+| SCA et scan d'image | **Trivy** 0.77 | Un seul outil pour les dépendances, le Dockerfile (mauvaises configurations) et les paquets de l'image ; SARIF | OWASP Dependency-Check (ne voit pas les paquets du système de l'image, base NVD lente à télécharger ; gardé en option) ; Snyk (service en ligne, compte requis) |
+| Secrets | **Gitleaks** 8.30 | Analyse de tout l'historique, de toutes les branches ; règles personnalisées (clé DES de Roundcube) | TruffleHog (vérifie les secrets en appelant les services concernés : non souhaité) ; detect-secrets (n'analyse pas l'historique Git) |
+| DAST | **OWASP ZAP** 2.17.1 | Référence libre ; Automation Framework (un plan versionné : baseline, scan authentifié, exclusions, rapports) ; SARIF, JSON, XML | Burp Suite Pro (payant) ; Nikto (pas de session ni d'exploration) ; Nuclei (signatures connues, pas d'exploration de l'application) |
+| Politique de blocage | **`security_gate.py`** + `policy.yml` | Une décision à un seul endroit, versionnée ; sévérités normalisées entre outils ; exceptions datées ; *fail-closed* | Seuils propres à chaque outil (`--exit-code`, dispersés, sans exception datée) ; règles payantes des plateformes |
+| Gestion des vulnérabilités | **DefectDojo** 3.5 | Plus de 200 analyseurs, déduplication, historique, acceptations de risque avec échéance | Dependency-Track (SBOM seulement : ni SAST ni DAST) ; un tableur (aucun cycle de vie) |
+| Métriques | **Prometheus** + node_exporter, cAdvisor, blackbox, JMX exporter | Standard de fait ; PromQL ; règles d'alerte testables (`promtool`) ; récepteur remote write pour Tempo et k6 | InfluxDB (écosystème d'exporters plus pauvre) ; Zabbix (orienté hôtes, moins adapté aux conteneurs) |
+| Logs | **Loki** + **Grafana Alloy** | N'indexe que les labels (léger) ; même Grafana ; règles d'enregistrement LogQL → Prometheus (force brute) | ELK (Elasticsearch : plusieurs Go de RAM) ; Promtail (en fin de vie, plus de correctifs de sécurité) |
+| Traces | **OpenTelemetry Collector** + **Tempo** | Protocole standard OTLP ; le collecteur découple l'application du stockage ; Tempo produit le graphe de services | Jaeger (interface séparée, moins intégré à Grafana) ; Zipkin |
+| Tableaux de bord | **Grafana**, provisionné, tableaux générés par code | Un seul outil pour métriques, logs, traces et vulnérabilités ; tableaux versionnés (`generer_dashboards.py`) | Tableaux construits à la main (non relus, non testés, non reproductibles) ; Kibana (lié à ELK) |
+| Alerting | **Alertmanager** | Regroupement, inhibition, routes par sévérité ; règles dans Git, testées | Alertes Grafana (moins testables en CI) ; un script maison |
+| Tests de charge | **k6** 2.4 | Scénario en JavaScript versionné ; seuils qui donnent un code de sortie (CI) ; remote write vers Prometheus | JMeter (scénarios XML, lourd) ; Locust (pas de sortie Prometheus native) |
+| Livraison continue | **ghcr.io** + **cosign** + agent en mode pull | L'image analysée est celle qui est déployée ; signature sans clé liée au workflow de `main` ; aucun port entrant ; retour arrière par les sondes | Runner auto-hébergé (exécuterait le code des PR d'un dépôt public sur le poste) ; Argo CD / Flux (Kubernetes requis) |
+| Gestion des incidents | Webhook **incidents-github** → issues | Second canal indépendant du serveur mail ; historique de l'incident ; ouverture et fermeture automatiques | PagerDuty, Opsgenie (services payants) ; webhook Discord ou Slack (prévu en option) |
+
+### 3.4 Réseaux et exposition
+
+| Réseau | Contenu | Exposition |
+|---|---|---|
+| `webmail-net` (172.30.0.0/24) | Traefik (172.30.0.10), Roundcube, PostgreSQL, GreenMail, pile d'observabilité, `security-exporter` | Webmail sur 8080 ; tout le reste sur `127.0.0.1` |
+| `deploiement-interne` (interne, sans accès extérieur) | Agent de déploiement ↔ docker-socket-proxy (création et démarrage autorisés, `exec` et `build` interdits) | Aucune |
+| `defectdojo-net` | DefectDojo (nginx, uWSGI, Celery, PostgreSQL, Valkey), `security-exporter` | Interface DefectDojo sur `127.0.0.1:8081` |
+
+Principes appliqués partout :
+
+- **moindre privilège** : Roundcube sans root (`USER 33:33`), sans capacités, `no-new-privileges` ; Traefik et Alloy sans accès direct au socket Docker ;
+- **exposition minimale** : seul le webmail est publié sur toutes les interfaces ;
+- **aucun secret dans le dépôt** : `.env` ignoré par Git, `.env.example` sans valeur ; Gitleaks sur tout l'historique ;
+- **tout est code** : workflows, politique, exceptions, règles d'alerte, tableaux de bord, tous relus en PR et testés.
+
+L'ordre de démarrage est imposé : `docker-compose.app.yml` crée le réseau `webmail-net`, puis `docker-compose.observability.yml`, `docker-compose.security.yml` et `docker-compose.deploiement.yml`. La justification détaillée, phase par phase, est dans [architecture.md](architecture.md) ; le détail des fichiers dans [configurations.md](configurations.md).
+
+## 4. Réalisation par phase
+
+
+### 4.1 Phase 1 — Initialisation
 
 **Objectif** : un dépôt propre et sûr dès le premier commit.
 
 **Réalisation** :
 
-- dépôt Git privé `Adam-Mabrouk/devsecops-webmail` sur GitHub, arborescence cible créée (`app/`, `security/`, `observability/`, `scripts/`, `docs/`…) ;
+- dépôt Git `Adam-Mabrouk/devsecops-webmail` sur GitHub, privé au départ (rendu public en phase 7, § 4.7.1), arborescence cible créée (`app/`, `security/`, `observability/`, `scripts/`, `docs/`…) ;
 - `.gitignore` excluant `.env`, les clés, les rapports de scan et les données locales ; `.env.example` comme modèle sans aucune valeur réelle ;
 - `.gitattributes` forçant les fins de ligne LF (sinon Git sous Windows convertit les scripts en CRLF et casse leur exécution dans les conteneurs Linux) ;
 - vérification de Docker Desktop (backend WSL2) et de Docker Compose.
 
 **Résultat** : base de travail versionnée, sans secret, prête pour la CI.
 
-### Phase 2 — Application
+### 4.2 Phase 2 — Application
 
 **Objectif** : un webmail fonctionnel en local, avec un vrai serveur de base de données et un vrai serveur mail.
 
@@ -85,7 +318,7 @@ Phase 10 bis : le schéma se referme. La pipeline ne s'arrête plus au rapport D
 
 **Résultats** : les trois conteneurs `healthy`, connexion Roundcube réussie (HTTP 302 vers la boîte de réception), envoi et réception d'un e-mail, mauvais mot de passe refusé par IMAP, 18 tables créées dans PostgreSQL.
 
-### Phase 3 — Observabilité
+### 4.3 Phase 3 — Observabilité
 
 **Objectif** : les trois signaux (métriques, logs, traces) sur l'application, sans modifier Roundcube.
 
@@ -121,7 +354,7 @@ Phase 10 bis : le schéma se referme. La pipeline ne s'arrête plus au rapport D
 | Loki bloqué en 503 après une mise en veille | Redémarrage de Loki ; surveillance par une sonde blackbox |
 | Graphe de services limité à `user → traefik` | `peer.service` ajouté par le collecteur sur les spans clients |
 
-### Phase 4 — Tableaux de bord
+### 4.4 Phase 4 — Tableaux de bord
 
 **Objectif** : trois points de vue sur la même plateforme.
 
@@ -140,7 +373,7 @@ Phase 10 bis : le schéma se referme. La pipeline ne s'arrête plus au rapport D
 
 **Difficultés** : intervalle mal placé qui vidait la courbe des connexions, tableau Loki affiché en une seule barre, panneaux vides colorés à tort en vert ou rouge, taux de 4xx gonflé par une déconnexion sans jeton CSRF dans le script de trafic. Tous corrigés dans le générateur.
 
-### Phase 5 — Alerting
+### 4.5 Phase 5 — Alerting
 
 **Objectif** : être prévenu d'une panne, d'une saturation ou d'une attaque, de manière démontrable.
 
@@ -176,7 +409,7 @@ Phase 10 bis : le schéma se referme. La pipeline ne s'arrête plus au rapport D
 | Alerte CPU retardée par un échantillon cAdvisor manquant | Fenêtre `rate` de 2 min |
 | E-mails de résolution envoyés des heures plus tard | Le script de démo empêche la mise en veille de Windows |
 
-### Phase 6 — Pipeline de sécurité
+### 4.6 Phase 6 — Pipeline de sécurité
 
 **Objectif** : à chaque push et à chaque pull request vers `main`, analyser le code, les dépendances, les secrets et l'image du webmail, puis décider automatiquement si la modification est acceptable.
 
@@ -222,7 +455,7 @@ Effet du durcissement de l'image, mesuré avec Trivy :
 
 Sans ce durcissement, la gate aurait **bloqué** la pipeline : 6 High OpenSSL corrigeables + 1 High Dockerfile = 7 > 3 (vérifié en local avec le rapport de l'image d'origine).
 
-#### Analyse des vulnérabilités trouvées sur Roundcube
+#### 4.6.1 Analyse des vulnérabilités trouvées sur Roundcube
 
 **Image (Trivy)** — les dépendances PHP de Roundcube (`composer.lock`, 0 vulnérabilité) sont saines ; tout vient de la base Debian 13 :
 
@@ -262,11 +495,11 @@ Les captures GitHub de cette phase ont été remplacées en phase 7 par de vraie
 | Trivy fs local très lent (analyse de `.venv`) | Sans effet en CI (`.venv` non versionné) ; exclusion en local |
 | Gate bloquée en permanence par des CVE sans correctif | Comptées à part (non bloquantes, visibles) : la politique ne bloque que ce que l'équipe peut corriger |
 
-### Phase 7 — Politique de blocage et gestion des risques
+### 4.7 Phase 7 — Politique de blocage et gestion des risques
 
 **Objectif** : rendre la politique **contraignante**, c'est-à-dire qu'aucune modification ne puisse atteindre `main` sans passer la security gate, et rendre **explicite et limitée dans le temps** chaque décision d'accepter un risque.
 
-#### Passage du dépôt en public
+#### 4.7.1 Passage du dépôt en public
 
 Avant le changement de visibilité :
 
@@ -278,7 +511,7 @@ Conséquence assumée : l'adresse e-mail de l'auteur des commits devient publiqu
 
 Effet : GitHub Code Scanning est gratuit pour les dépôts publics. L'envoi SARIF fonctionne : **771 alertes** sur `main` (770 Trivy image, 1 Trivy fs avant la correction du Dockerfile). Le `continue-on-error` est retiré. L'étape est seulement sautée pour une PR venant d'un fork, à qui GitHub retire la permission d'écriture.
 
-#### Protection de `main` (API `branches/main/protection`)
+#### 4.7.2 Protection de `main` (API `branches/main/protection`)
 
 | Réglage | Valeur | Effet |
 |---|---|---|
@@ -291,7 +524,7 @@ Effet : GitHub Code Scanning est gratuit pour les dépôts publics. L'envoi SARI
 
 Vérification : un `git push` direct sur `main` est refusé (`GH006: Protected branch update failed … Changes must be made through a pull request … Required status check "Security gate (politique de blocage)" is expected`).
 
-#### Matrice de décision
+#### 4.7.3 Matrice de décision
 
 | Sévérité | Décision par défaut | Exception possible ? | Durée maximale d'une exception |
 |---|---|---|---|
@@ -336,7 +569,7 @@ Tests de la gate (rapports réels de `main`) :
 | Exception sur un secret Gitleaks | ❌ bloquée : outil sans exception possible |
 | Exception sans justification ni responsable | ❌ bloquée : exception invalide |
 
-#### Image sans root
+#### 4.7.4 Image sans root
 
 Le constat Trivy `DS-0002` est corrigé sans modifier Roundcube :
 
@@ -349,7 +582,7 @@ Vérifié dans la pile : tous les processus en `www-data`, `CapEff: 000000000000
 
 Ce changement réduit l'impact d'une faille encore inconnue. Il rend aussi moins exploitables les CVE acceptées : une exploitation d'ImageMagick ou de libxml2 donnerait `www-data`, sans capacité et sans moyen de redevenir root.
 
-#### Démonstration du blocage (PR #3)
+#### 4.7.5 Démonstration du blocage (PR #3)
 
 | Étape | Résultat |
 |---|---|
@@ -362,14 +595,14 @@ Ce changement réduit l'impact d'une faille encore inconnue. Il rend aussi moins
 
 Le secret factice reste visible dans l'historique de la PR fermée : c'est sans conséquence pour une valeur factice. C'est d'ailleurs ce qui rendrait obligatoire la révocation d'un vrai secret.
 
-#### Fusions
+#### 4.7.6 Fusions
 
 - **PR #1** (phase 6) : fusionnée dès que son check a été vert sous la nouvelle protection, et non à la fin comme prévu au départ. L'onglet Security n'affiche les alertes de la branche par défaut qu'une fois `main` analysée, et la suite devait partir de `main`.
 - **PR #2** (code de la phase 7) : verte, puis fusionnée avant la démonstration, pour que celle-ci ne soit bloquée **que** par le secret.
 - **PR #4** : première version de cette documentation, **bloquée par la gate**. Le rapport recopiait la valeur complète du secret factice, et Gitleaks l'a détectée dans `docs/rapport.md`. C'est une démonstration involontaire, mais réelle : la règle s'applique aussi à la documentation et à son auteur. La PR a été fermée et sa branche supprimée, car Gitleaks analyse l'historique de toutes les branches.
 - **PR #5** : version corrigée (valeur non recopiée), sans ce commit dans son historique.
 
-#### Captures
+#### 4.7.7 Captures
 
 Vraies captures Playwright des pages publiques, telles qu'un visiteur **non connecté** les voit (`scripts/captures_github.py`) :
 
@@ -415,11 +648,11 @@ Les pages suivantes ne sont visibles que connecté. Elles ont été prises aprè
 | PR de documentation #4 bloquée : la valeur du secret factice était recopiée dans le rapport | Valeur retirée ; nouvelle branche sans le commit fautif (corriger dans un commit suivant ne suffit pas, l'historique est analysé), PR #4 fermée et branche supprimée |
 | Avertissement Medium permanent (194 CVE Medium sans correctif) | Conservé volontairement : la matrice dit « avertir ». Le faire taire demanderait une exception par CVE, ce qui diluerait le registre |
 
-### Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP
+### 4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP
 
 **Objectif** : attaquer l'application **en fonctionnement**, avec et sans session, dans la pipeline et en local. Appliquer la même politique de blocage aux résultats, et vérifier que l'attaque est visible dans l'observabilité.
 
-#### En-tête Host de confiance (constat Semgrep de la phase 6)
+#### 4.8.1 En-tête Host de confiance (constat Semgrep de la phase 6)
 
 `$config['trusted_host_patterns'] = ['localhost', '127.0.0.1', 'traefik', 'roundcube']` (`app/config/custom.inc.php`). Roundcube construit certaines URL et le domaine des Message-ID à partir de l'en-tête `Host`, que le client contrôle. Test direct de `rcube_utils::server_name()` dans le conteneur :
 
@@ -428,7 +661,7 @@ Les pages suivantes ne sont visibles que connecté. Elles ont été prises aprè
 | `localhost:8080`, `traefik`, `roundcube:8080` | conservé (navigateur, sonde blackbox, réseau interne) |
 | `attaquant.example:8080` | remplacé par `localhost`, et journalisé : `Specified host is not trusted. Using 'localhost'.` |
 
-#### Plan ZAP (`security/zap/automation.yaml`)
+#### 4.8.2 Plan ZAP (`security/zap/automation.yaml`)
 
 Image `zaproxy/zap-stable:2.17.1`, épinglée par empreinte dans le workflow. Automation Framework, en trois temps :
 
@@ -438,7 +671,7 @@ Image `zaproxy/zap-stable:2.17.1`, épinglée par empreinte dans le workflow. Au
 
 ZAP tourne en réseau hôte et vise `http://localhost:8080`, comme un navigateur. Son proxy interne passe sur 8099, car 8080 est le webmail. Une règle `replacer` donne à toutes ses requêtes le User-Agent `OWASP-ZAP-DAST`, pour isoler le trafic d'attaque dans Loki.
 
-#### Authentification : plan B
+#### 4.8.3 Authentification : plan B
 
 Le temps passé sur l'authentification native de ZAP a été limité à 30 minutes. Hypothèses vérifiées une par une :
 
@@ -458,7 +691,7 @@ Malgré ces corrections, ZAP signalait toujours `insight.auth.failure = 100 %` :
 
 Durée de validité : Roundcube accepte le cookie `sessauth` pendant le créneau courant plus deux créneaux de `session_lifetime / 2`, soit de 30 à 45 minutes, largement plus que le scan. La session lie aussi l'adresse IP (`ip_check`) : le script et ZAP tournent sur la même machine, et Traefik voit donc la même IP.
 
-#### Pipeline `.github/workflows/deploy-dast.yml`
+#### 4.8.4 Pipeline `.github/workflows/deploy-dast.yml`
 
 | Déclencheur | Rôle |
 |---|---|
@@ -486,7 +719,7 @@ Job « Security gate DAST (ZAP) » : `security_gate.py --profil dast`. Un **prof
 
 Les exceptions de `security/exceptions.yml` s'appliquent. Celles qui ne visent que Trivy ne sont pas évaluées dans ce profil (sans ce filtre, elles apparaissaient à tort comme « inutilisées »). Le rapport absent bloque (*fail-closed*). Le tableau du Job Summary est le même que celui de la phase 7.
 
-#### Résultats et explication de chaque alerte
+#### 4.8.5 Résultats et explication de chaque alerte
 
 Scan local complet contre `http://localhost:8080`, avant puis après les corrections. **Aucune alerte High** : les règles actives (injection SQL, XSS réfléchi et persistant, traversée de répertoire, injection de commande, SSRF…) n'ont rien confirmé. Les charges utiles sont visibles dans les journaux (`/bin/sleep 15`, `c:/Windows/system.ini`, `">alert(1);`).
 
@@ -505,7 +738,7 @@ Bilan : 1 Medium + 3 Low réels avant corrections → 0 Medium pris en compte (3
 
 Vérification fonctionnelle de la CSP : connexion, liste des messages, affichage d'un e-mail HTML avec pièce jointe, rédaction, paramètres. Les images distantes restent bloquées. Le premier essai, sans `'unsafe-eval'`, **cassait la liste des messages** sans aucune erreur visible dans la console capturée par Playwright : seul un test fonctionnel l'a révélé.
 
-#### Effet de l'attaque dans l'observabilité
+#### 4.8.6 Effet de l'attaque dans l'observabilité
 
 Le scan est visible sans outil supplémentaire, dans la même plateforme que la production :
 
@@ -515,7 +748,7 @@ Le scan est visible sans outil supplémentaire, dans la même plateforme que la 
 
 Les compteurs `security_findings{tool="zap"}` sont déjà écrits par la gate (`security_metrics.prom`) ; leur export vers Prometheus arrive en phase 9 (DefectDojo). Les panneaux « Vulnérabilités » affichent donc encore « Pas encore de données ».
 
-#### Captures
+#### 4.8.7 Captures
 
 ![Rapport ZAP avant corrections](captures/23-zap-rapport-avant-corrections.png)
 *Capture 23 — Rapport HTML ZAP, avant corrections : 0 High, 1 Medium (CSP absente), 3 Low (SameSite, bannière Apache, horodatages).*
@@ -545,7 +778,7 @@ Envoi SARIF : analyse « ZAP » acceptée par Code Scanning, **43 résultats** (
 ![Alertes ZAP dans code scanning](captures/30-github-security-zap.png)
 *Capture 30 — Onglet Security → Code scanning, filtre `tool:"ZAP Medium Issue"` (nom de l'outil écrit par le SARIF de ZAP) sur `main` : 44 alertes DAST ouvertes, dont les faiblesses de la CSP (`unsafe-eval`, acceptées par l'exception `csp-roundcube`), avec des emplacements lisibles (`dast/localhost_8080/_task=login`…).*
 
-#### Difficultés
+#### 4.8.8 Difficultés
 
 | Problème | Correction |
 |---|---|
@@ -562,9 +795,9 @@ Envoi SARIF : analyse « ZAP » acceptée par Code Scanning, **43 résultats** (
 | Check « ZAP » de Code Scanning bloqué « en attente » sur la PR : le DAST analysait la tête de la branche, Code Scanning attendait le commit de fusion | Le DAST déploie le commit de fusion pour une PR (`github.sha`), comme `security.yml` |
 | Les exceptions Trivy apparaissaient « inutilisées » dans le profil DAST | Filtre : seules les exceptions des outils du profil sont évaluées |
 
-**Limites** : pas d'exploration AJAX ; DAST d'environ 15 minutes, et non un *full scan* ; check DAST non encore obligatoire sur `main` (il peut être ajouté à la protection une fois sa durée stabilisée).
+**Limites** : pas d'exploration AJAX ; DAST d'environ 15 minutes, et non un *full scan* ; check DAST non encore obligatoire sur `main` (il l'est devenu en phase 11, § 4.12.1).
 
-### Phase 9 — DefectDojo : relier la sécurité à l'observabilité
+### 4.9 Phase 9 — DefectDojo : relier la sécurité à l'observabilité
 
 **Objectif** : centraliser les résultats des outils de sécurité dans un gestionnaire de vulnérabilités (DefectDojo), puis les faire entrer dans la même chaîne que les métriques de production : Prometheus → Grafana → Alertmanager → e-mail. Les deux moitiés du projet partagent ainsi une architecture commune.
 
@@ -581,7 +814,7 @@ flowchart LR
     prom --> am[Alertmanager] -->|e-mail| gm[GreenMail → Roundcube]
 ```
 
-#### 1. DefectDojo (`docker-compose.security.yml`)
+#### 4.9.1 DefectDojo (`docker-compose.security.yml`)
 
 **RAM vérifiée avant installation** : 31,8 Go de RAM sur le PC, dont 6,5 Go libres ; 15,5 Gio alloués à Docker ; 1,3 Gio utilisés par les deux piles existantes. Mesure après démarrage : DefectDojo consomme **≈ 1,4 Gio** au total (uWSGI ≈ 880 Mio, worker Celery ≈ 240 Mio, beat ≈ 180 Mio, PostgreSQL ≈ 85 Mio, nginx et Valkey < 10 Mio). La version complète tient donc sans difficulté ; la version allégée n'a pas été nécessaire.
 
@@ -597,7 +830,7 @@ Version 3.5.400 (dernière publiée), d'après le `docker-compose.yml` officiel,
 
 L'analyseur « ZAP Scan » de DefectDojo ne lit que le XML : le plan ZAP produit désormais aussi `zap-report.xml`.
 
-#### 2. Import (`scripts/sync_defectdojo.py`)
+#### 4.9.2 Import (`scripts/sync_defectdojo.py`)
 
 Le script récupère la dernière exécution terminée de chaque workflow sur `main` (`gh run list`), télécharge ses artefacts (`gh run download`) et les importe par l'API **`reimport-scan`** :
 
@@ -612,7 +845,7 @@ Le script récupère la dernière exécution terminée de chaque workflow sur `m
 - **Exceptions** : `security/exceptions.yml` devient des **acceptations de risque** DefectDojo, avec le même responsable, la même justification et la même échéance. DefectDojo réactive lui-même les vulnérabilités à l'échéance. Pour ZAP, l'analyseur ne garde que le `pluginid` (10055, commun à toutes les variantes CSP) : le script retrouve l'`alertRef` précis (10055-5, -6, -10) dans le rapport JSON, pour ne pas accepter plus large que l'exception.
 - **Résultat** : 0 Critical et 0 High actives, 194 Medium, 341 Low, 152 Info ; 96 vulnérabilités couvertes par une exception (93 Trivy image, 3 ZAP). Ce sont les mêmes chiffres que ceux de la security gate.
 
-#### 3. Exporter Prometheus (`observability/security-exporter/`)
+#### 4.9.3 Exporter Prometheus (`observability/security-exporter/`)
 
 Un petit conteneur Python (bibliothèque standard + PyYAML, épinglé par empreinte), sans root, en système de fichiers en lecture seule, limité à 64 Mio (19 Mio utilisés). Il interroge trois sources **en tâche de fond** : une requête de Prometheus ne déclenche aucun appel externe.
 
@@ -627,7 +860,7 @@ Sans jeton, l'API GitHub accepte 60 requêtes par heure : l'exporter envoie des 
 
 **Compte de l'exporter** : `python scripts/sync_defectdojo.py --init-lecteur` crée `exporter-metriques`, un compte ni superuser ni staff, qui n'a accès qu'au type de produit du projet. Son jeton est écrit dans `.env`. Limite constatée : la version libre de DefectDojo 3.5 ne propose plus de rôle « lecture seule » par produit (les rôles sont passés dans l'offre payante). Ce compte peut donc **modifier** les vulnérabilités du produit, mais ni en supprimer, ni importer, ni administrer (testé : `PATCH` 200, `DELETE` 403, `reimport-scan` 403, `users` 403). L'exporter n'émet que des `GET` ; une lecture directe et vraiment en lecture seule (rôle PostgreSQL dédié) lierait l'exporter au schéma interne de DefectDojo.
 
-#### 4. Tableau de bord Sécurité et alertes
+#### 4.9.4 Tableau de bord Sécurité et alertes
 
 Les panneaux définis en phase 4 (« Pas encore de données ») sont maintenant alimentés. Trois sections ont été ajoutées ou complétées : **vulnérabilités actives** (par sévérité, par outil, évolution, couvertes par une exception, dernier import), **exceptions** (nombre, prochaine échéance, temps restant pour chacune) et **pipelines GitHub** (statut, date, durée, historique, état des sources).
 
@@ -639,7 +872,7 @@ Les panneaux définis en phase 4 (« Pas encore de données ») sont maintenant 
 
 Sans la troisième règle, une panne de DefectDojo ou de l'API GitHub figerait le tableau de bord sur ses dernières valeurs sans que personne ne le remarque. Les trois règles ont des tests unitaires `promtool`. Le test de l'expiration vérifie : rien à J-8, alerte à J-6, alerte « déjà expirée » après l'échéance.
 
-#### 5. Démonstration : vulnérabilité → DefectDojo → Grafana → e-mail
+#### 4.9.5 Démonstration : vulnérabilité → DefectDojo → Grafana → e-mail
 
 Une dépendance vulnérable est ajoutée sur une branche de démonstration, **jamais fusionnée** : `demo/phase9/requirements.txt` contient `pyyaml==5.3.1` (CVE-2020-14343, Critical, exécution de code au chargement d'un YAML). Le fichier est marqué `DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION`.
 
@@ -657,7 +890,7 @@ Entre le push et l'e-mail, il s'écoule un peu plus de 4 minutes, dont 2 minutes
 
 **Effet inattendu, utile** : sur la branche de démonstration, Semgrep a aussi relevé une High dans **mon propre script** (`python.lang.security.use-defused-xml-parse`) : `sync_defectdojo.py` lisait le rapport ZAP avec le module `xml` standard, exposé aux entités externes et aux « bombes XML ». Corrigé sur la branche de la phase 9 : le script lit désormais le rapport JSON, sans analyse XML. Cette High est visible dans la capture 32, puis clôturée par le réimport.
 
-#### Captures
+#### 4.9.6 Captures
 
 ![Produit DefectDojo](captures/31-defectdojo-produit.png)
 *Capture 31 — Produit « Webmail Roundcube » dans DefectDojo : un engagement CI/CD par pipeline (Sécurité : 4 tests, DAST : 1 test), avec les vulnérabilités actives, acceptées (93 et 3) et totales.*
@@ -677,7 +910,7 @@ Entre le push et l'e-mail, il s'écoule un peu plus de 4 minutes, dont 2 minutes
 ![E-mail de résolution](captures/36-mail-vulnerabilite-resolue.png)
 *Capture 36 — E-mail de résolution : alerte active 5 minutes (22:12:43 → 22:17:43).*
 
-#### Difficultés
+#### 4.9.7 Difficultés
 
 | Problème | Correction |
 |---|---|
@@ -690,9 +923,9 @@ Entre le push et l'e-mail, il s'écoule un peu plus de 4 minutes, dont 2 minutes
 | `MemoireConteneurElevee` en attente sur uWSGI (880 Mio pour 1 Gio) | Limite portée à 1,5 Gio : l'alerte avait raison, la limite était trop basse |
 | Semgrep : analyse XML non sûre dans le script d'import | Lecture du rapport JSON (voir la démonstration) |
 
-**Limites** : l'import n'est pas automatique. Il est lancé à la main ou par une tâche planifiée locale : un runner GitHub ne peut pas joindre un DefectDojo publié sur `127.0.0.1`, et ouvrir DefectDojo sur Internet pour cela serait un risque disproportionné. Autres limites : le compte de l'exporter peut modifier des vulnérabilités (voir plus haut), et l'API GitHub sans jeton plafonne à 60 requêtes par heure.
+**Limites** : l'import n'est pas automatique (il l'est devenu en phase 10 bis, § 4.11.2). Il est lancé à la main ou par une tâche planifiée locale : un runner GitHub ne peut pas joindre un DefectDojo publié sur `127.0.0.1`, et ouvrir DefectDojo sur Internet pour cela serait un risque disproportionné. Autres limites : le compte de l'exporter peut modifier des vulnérabilités (voir plus haut), et l'API GitHub sans jeton plafonne à 60 requêtes par heure.
 
-### Phase 10 — Tests de charge (k6)
+### 4.10 Phase 10 — Tests de charge (k6)
 
 **Objectif** : mesurer ce que le webmail supporte avec un parcours utilisateur réaliste, trouver le point de rupture et son origine, et vérifier que la plateforme d'observabilité voit et signale la dégradation.
 
@@ -706,7 +939,7 @@ flowchart LR
     ci[deploy-dast.yml] -->|profil smoke| k6
 ```
 
-#### 1. Scénario (`load-tests/k6/scenario.js`)
+#### 4.10.1 Scénario (`load-tests/k6/scenario.js`)
 
 Une itération = un utilisateur virtuel (VU) qui fait ce que fait un navigateur :
 
@@ -732,19 +965,19 @@ Une itération = un utilisateur virtuel (VU) qui fait ce que fait un navigateur 
 | `stress` | paliers de 2 min (30 s de montée + 90 s de palier) à 20, 40, 60, 80, 100, 130, 160 et 200 VU |
 | `pic` | 5 VU, puis 150 VU en 10 s pendant 1 min, puis retour à 5 VU |
 
-#### 2. Exécution et collecte
+#### 4.10.2 Exécution et collecte
 
 - **k6 2.4.0** (`grafana/k6`, épinglé par version et empreinte), service `k6` de `docker-compose.observability.yml` sous le profil compose `charge` : il ne démarre jamais avec `up`. Il vise `http://traefik` sur `webmail-net`, comme un utilisateur.
 - **Remote write** : le récepteur de Prometheus était déjà activé pour Tempo (`--web.enable-remote-write-receiver`). k6 envoie ses latences en **histogrammes natifs** (`K6_FEATURES=native-histograms`), qui permettent de calculer p50/p95/p99 sur n'importe quelle fenêtre. Avec les simples statistiques de tendance de k6, les quantiles seraient cumulés depuis le début du test. Limite : la sortie `experimental-prometheus-rw` est dépréciée dans k6 2.x (retrait prévu en v3, au profit d'OpenTelemetry ; notre OTel Collector pourrait alors la relayer).
 - **`scripts/test_charge.py`** : empêche la mise en veille de Windows, vide la boîte de test (IMAP) et y dépose un e-mail, lance k6, enregistre la sortie du terminal, puis calcule les résultats à partir du résumé k6 et de Prometheus. Les résultats sont calculés globalement et par palier : VU, débit, quantiles, erreurs, CPU, RAM et processus des conteneurs, alertes déclenchées.
 
-#### 3. Tableaux de bord
+#### 4.10.3 Tableaux de bord
 
 - **« Tests de charge k6 »** (nouveau, généré) : choix de l'exécution (`testid`) ; VU max, débit, p95, erreurs HTTP, échecs fonctionnels, e-mails envoyés sur la période ; VU et débit (requêtes et parcours réussis) ; p50/p95/p99 avec la ligne d'objectif à 800 ms ; erreurs par étape ; p95 et codes de statut par étape ; latence client (k6) et serveur (Traefik) ; processus Apache ; CPU et mémoire des conteneurs du parcours, avec les VU en surimpression.
 - **Application** : rangée « Tests de charge (k6) » (requêtes Traefik et VU, p95 Traefik et p95 k6).
 - **Infrastructure** : rangée « Parcours web pendant les tests de charge » (CPU et mémoire en % de la limite de Roundcube, PostgreSQL, Traefik et GreenMail, avec les VU).
 
-#### 4. Résultats
+#### 4.10.4 Résultats
 
 Machine : 8 cœurs, 15,5 Gio pour Docker. Limites mémoire : Roundcube 512 Mio, PostgreSQL 512 Mio, Traefik 256 Mio, GreenMail 768 Mio. Quantiles et taux d'erreur tirés du résumé k6 (toute la durée du test) ; CPU et RAM de cAdvisor (maximum sur le test, 100 % = un cœur).
 
@@ -779,7 +1012,7 @@ Machine : 8 cœurs, 15,5 Gio pour Docker. Limites mémoire : Roundcube 512 Mio, 
 
 Le pic confirme que la capacité dépend de l'état du serveur mail. 150 VU pendant 1 minute passent sans erreur, mais avec un p95 de 1,3 s : la boîte ne contenait alors qu'une cinquantaine d'e-mails, contre près de 900 au palier de 60 VU du stress (voir ci-dessous). Après le pic, le p95 revient à 405 ms dès que la charge retombe.
 
-#### 5. Goulot d'étranglement
+#### 4.10.5 Goulot d'étranglement
 
 L'enchaînement, mesuré :
 
@@ -790,7 +1023,7 @@ L'enchaînement, mesuré :
 
 Le **premier goulot est donc GreenMail**, un serveur de test qui n'est pas fait pour la charge. Le **désaccord Apache 150 / PostgreSQL 100** transforme ensuite un ralentissement en erreurs. Traefik n'est jamais en cause : au plus 50 % d'un cœur et 134 Mio.
 
-**Pistes**, non appliquées dans un premier temps : chacune change l'objet mesuré et demande une nouvelle campagne. Les trois premières ont ensuite été appliquées et mesurées (section 8).
+**Pistes**, non appliquées dans un premier temps : chacune change l'objet mesuré et demande une nouvelle campagne. Les trois premières ont ensuite été appliquées et mesurées (§ 4.10.10).
 
 | Constat | Piste |
 |---|---|
@@ -799,7 +1032,7 @@ Le **premier goulot est donc GreenMail**, un serveur de test qui n'est pas fait 
 | Une connexion PostgreSQL par requête, avec SCRAM | Pool de connexions ; `db_persistent` à évaluer avec ce pool |
 | Page d'erreur en HTTP 200 | Surveillance synthétique : un parcours k6 `smoke` planifié, qui se connecte vraiment (la sonde HTTP ne charge que la page de connexion) |
 
-#### 6. Ce que le test a révélé sur la supervision : un angle mort corrigé
+#### 4.10.6 Ce que le test a révélé sur la supervision : un angle mort corrigé
 
 Après le stress, le webmail était **inutilisable** : GreenMail, à court de mémoire, envoyait toujours son message d'accueil IMAP, mais fermait la session dès la première commande. Pourtant :
 
@@ -816,13 +1049,13 @@ Corrections (testées sur l'incident lui-même, avant de redémarrer GreenMail) 
 
 Limite qui demeure : les e-mails d'alerte passent par ce même GreenMail. S'il tombe, l'alerte reste visible dans Grafana et Alertmanager, mais l'e-mail attend (Alertmanager réessaie). Un second canal (webhook, prévu en option) lèverait cette dépendance.
 
-#### 7. Intégration continue
+#### 4.10.7 Intégration continue
 
 Job **« Test de charge k6 (smoke) »** dans `deploy-dast.yml`, en parallèle du DAST et sur les mêmes déclencheurs. Il déploie la pile applicative dans le runner et lance le même `scenario.js`, profil `smoke`, sans Prometheus. Il **échoue si un seuil est franchi** (code 99 de k6) ; tableau des mesures dans le Job Summary, artefact `k6-smoke`. La création du `.env` éphémère est désormais partagée par les deux jobs (`scripts/env_ephemere.sh`). Le job n'est pas exigé par la protection de `main` : un runner partagé a des performances variables, et le smoke vérifie surtout que le parcours **fonctionne**.
 
 Première exécution (PR #8, exécution 47648611691) : **verte en 2 min 22 s**, déploiement compris. 63 requêtes, p50 / p95 / p99 = 186 / 344 / 346 ms, 0 % d'erreurs, 55 checks sur 55, 7 parcours complets. La boîte du runner est vide au départ : la première itération n'a aucun e-mail à ouvrir, d'où 55 checks au lieu de 56.
 
-#### Captures
+#### 4.10.8 Captures (première campagne)
 
 ![k6 en terminal, profil charge](captures/37-k6-terminal-charge.png)
 *Capture 37 — Sortie de k6, profil charge : seuils respectés (p95 = 593 ms, 0 % d'erreurs, 100 % des checks), 450 parcours complets. Rendu, dans une fenêtre de terminal, de la sortie réelle enregistrée par `test_charge.py`.*
@@ -834,7 +1067,7 @@ Première exécution (PR #8, exécution 47648611691) : **verte en 2 min 22 s**, 
 *Capture 39 — Tableau de bord « Tests de charge k6 » sur le stress : montée des VU par paliers, effondrement des parcours réussis et pic de latence vers 12:41 (palier de 60 VU), puis débit apparent élevé fait d'échecs rapides (« page de connexion »). En bas : Roundcube à 100 % de sa limite mémoire, 150 processus Apache.*
 
 ![Application pendant le stress](captures/40-dashboard-application-stress.png)
-*Capture 40 — Tableau de bord Application sur la même période : p95 Traefik plafonnée à 10 s (dernier seuil de l'histogramme), 0 % de 5xx et disponibilité affichée à 100 %, alors que les parcours échouaient. C'est l'angle mort décrit en section 6. La sonde « Roundcube (direct) » échoue par intermittence.*
+*Capture 40 — Tableau de bord Application sur la même période : p95 Traefik plafonnée à 10 s (dernier seuil de l'histogramme), 0 % de 5xx et disponibilité affichée à 100 %, alors que les parcours échouaient. C'est l'angle mort décrit au § 4.10.6. La sonde « Roundcube (direct) » échoue par intermittence.*
 
 ![Infrastructure pendant le stress](captures/41-dashboard-infrastructure-stress.png)
 *Capture 41 — Tableau de bord Infrastructure sur le stress : hôte jusqu'à environ 85 % de CPU, Roundcube et PostgreSQL vers 200 % (2 cœurs), GreenMail plafonné à environ 100 % (1 cœur), Roundcube à 99,9 % de sa limite mémoire.*
@@ -851,7 +1084,7 @@ Première exécution (PR #8, exécution 47648611691) : **verte en 2 min 22 s**, 
 ![E-mail d'alerte de latence](captures/45-mail-alerte-latence-pic.png)
 *Capture 45 — E-mail « [ALERTE WARNING] Latence p95 élevée » reçu dans la boîte `alertes@` pendant le pic.*
 
-#### Difficultés
+#### 4.10.9 Difficultés (première campagne)
 
 | Problème | Correction |
 |---|---|
@@ -867,9 +1100,9 @@ Première exécution (PR #8, exécution 47648611691) : **verte en 2 min 22 s**, 
 
 **Limites** : un seul compte de test pour tous les VU (une boîte partagée, ce qui accentue la charge sur GreenMail) ; k6 tourne sur la même machine que la pile (37 % d'un cœur au maximum) ; une seule campagne, sans répétition. Les valeurs absolues sont donc indicatives, mais l'enchaînement des causes est mesuré.
 
-#### 8. Optimisation guidée par l'observabilité
+#### 4.10.10 Optimisation guidée par l'observabilité
 
-**Objectif** : boucler la démarche. La mesure (sections 4 à 6) a désigné des causes ; on corrige ces causes, on relance **exactement le même stress**, et on compare. On vérifie ainsi que l'observabilité a bien mené à de vraies améliorations, et on cherche le goulot suivant.
+**Objectif** : boucler la démarche. La mesure (§ 4.10.4 à 4.10.6) a désigné des causes ; on corrige ces causes, on relance **exactement le même stress**, et on compare. On vérifie ainsi que l'observabilité a bien mené à de vraies améliorations, et on cherche le goulot suivant.
 
 ```mermaid
 flowchart LR
@@ -877,18 +1110,18 @@ flowchart LR
     n -.-> c
 ```
 
-##### 8.1 Correction de l'angle mort : sonde de contenu
+##### 4.10.10.1 Correction de l'angle mort : sonde de contenu
 
 Reproduction contrôlée : 100 connexions `pg_sleep` ouvertes dans PostgreSQL (`max_connections` = 100). La page de connexion renvoie alors **HTTP 200** avec `<title>Internal Error</title>` et « Oops... something went wrong! », sans formulaire. Roundcube journalise `DB Error: … FATAL: sorry, too many clients already`. Pour la sonde `http_2xx`, tout va bien.
 
 - Module blackbox **`http_webmail_contenu`** : HTTP 200 exigé, `fail_if_body_not_matches_regexp` sur `id="rcmloginuser"` (le formulaire, que Roundcube n'affiche qu'après avoir ouvert une session en base) et `fail_if_body_matches_regexp` sur les textes d'erreur de Roundcube (erreur fatale, erreur de base de données, en anglais et en français). Job `blackbox-webmail-contenu` sur `http://traefik:80/?_task=login`.
 - Alerte **`WebmailPageErreur`** (critical, 1 min), avec un test `promtool` : la sonde HTTP reste bonne, la sonde de contenu échoue, et seule `WebmailPageErreur` part.
 - La tuile « Disponibilité du webmail » du tableau Application utilise désormais cette sonde.
-- Une sonde qui se connecte vraiment n'est pas possible avec blackbox : il faudrait un jeton CSRF et un cookie, sur plusieurs requêtes. Le cas « IMAP en panne, page de connexion intacte » reste couvert par `imap_capability` et l'alerte `ServeurMailIndisponible` (section 6).
+- Une sonde qui se connecte vraiment n'est pas possible avec blackbox : il faudrait un jeton CSRF et un cookie, sur plusieurs requêtes. Le cas « IMAP en panne, page de connexion intacte » reste couvert par `imap_capability` et l'alerte `ServeurMailIndisponible` (§ 4.10.6).
 
 Résultat (reproduit deux fois, à 13:37 et à 14:08) : la sonde de contenu passe à 0 dès la sonde suivante, **la sonde HTTP reste à 1**, l'alerte se déclenche après 1 min, l'e-mail arrive dans `alertes@`, puis l'alerte se résout dès que les connexions se libèrent (captures 48 et 49).
 
-##### 8.2 Les trois corrections
+##### 4.10.10.2 Les trois corrections
 
 | Constat (mesuré) | Correction | Fichier |
 |---|---|---|
@@ -898,7 +1131,7 @@ Résultat (reproduit deux fois, à 13:37 et à 14:08) : la sonde de contenu pass
 
 `test_charge.py` compte aussi, dans les journaux des conteneurs, les refus « too many clients » et les `OutOfMemoryError`. Le stress AVANT a été réanalysé avec ce même outil, avant que les conteneurs soient recréés (et leurs journaux effacés).
 
-##### 8.3 Avant / après
+##### 4.10.10.3 Avant / après
 
 Même profil (`stress` : paliers de 2 min à 20, 40, 60, 80, 100, 130, 160 et 200 VU), même état de départ (boîte réinitialisée, 1 e-mail), même machine. Paliers : les 60 dernières secondes de chaque palier. AVANT = `stress-20261206-113459`, APRÈS = `stress-20261206-124410`. Sorties brutes dans `docs/resultats.md`.
 
@@ -923,13 +1156,13 @@ Même profil (`stress` : paliers de 2 min à 20, 40, 60, 80, 100, 130, 160 et 20
 | `OutOfMemoryError` GreenMail pendant le test | 2 (puis 90 après la fin du test) | **199** (dès 13:54:45, palier de 130 VU) |
 | Alertes déclenchées | `CpuConteneurEleve` (roundcube, db, mailserver), `MemoireConteneurElevee` (roundcube), `LatenceP95Elevee`, `ForceBruteConnexion`, puis `ServeurMailIndisponible` après le test | les mêmes, plus `ServeurMailIndisponible` (IMAP, SMTP) **pendant** le test ; `WebmailPageErreur` : aucune (pas de page d'erreur, la base n'est plus saturée) |
 
-⚠️ Comme pour le premier stress, il faut lire les paliers et non les totaux. AVANT, les débits élevés et les p95 bas à 80 et 100 VU sont faits d'échecs rapides (pages d'erreur en HTTP 200). APRÈS, le taux d'erreur global de 82 % vient presque entièrement des paliers de 130 et 160 VU : **171 470 réponses 503**, renvoyées en quelques millisecondes (938 req/s à 160 VU), après la chute de GreenMail (8.4). Jusqu'à 100 VU inclus, il n'y a eu **aucune erreur**, ni HTTP ni fonctionnelle. La métrique qui résume le mieux la comparaison est celle des e-mails envoyés : un parcours complet, du login à l'envoi. Elle est multipliée par 3.
+⚠️ Comme pour le premier stress, il faut lire les paliers et non les totaux. AVANT, les débits élevés et les p95 bas à 80 et 100 VU sont faits d'échecs rapides (pages d'erreur en HTTP 200). APRÈS, le taux d'erreur global de 82 % vient presque entièrement des paliers de 130 et 160 VU : **171 470 réponses 503**, renvoyées en quelques millisecondes (938 req/s à 160 VU), après la chute de GreenMail (§ 4.10.10.4). Jusqu'à 100 VU inclus, il n'y a eu **aucune erreur**, ni HTTP ni fonctionnelle. La métrique qui résume le mieux la comparaison est celle des e-mails envoyés : un parcours complet, du login à l'envoi. Elle est multipliée par 3.
 
 **Ce que chaque correction a apporté** :
 - **Apache 80 ≤ PostgreSQL** : 0 refus de connexion, contre 136 391. Le ralentissement ne se transforme plus en pages d'erreur ; il se traduit par de l'attente (p95 de 832 ms à 80 VU, puis 2,2 s à 100 VU), sans échec. Roundcube ne sature plus sa mémoire avant 100 VU (292 Mio à 80 VU, contre 510).
 - **JVM et boîte allégée** : à 60 VU, GreenMail reste à 39 % de CPU (contre 106 %), et le palier tient les objectifs avec 54 req/s (3,5 fois plus). La boîte a été allégée 4 fois avec succès (110, 452, 703 et 930 e-mails supprimés, en 0,8 à 11,4 s).
 
-##### 8.4 Nouveau goulot d'étranglement : GreenMail, à nouveau, mais deux fois plus loin
+##### 4.10.10.4 Nouveau goulot d'étranglement : GreenMail, à nouveau, mais deux fois plus loin
 
 L'enchaînement mesuré après les corrections :
 
@@ -939,20 +1172,20 @@ L'enchaînement mesuré après les corrections :
 4. **Les 80 processus Apache restent bloqués** sur des appels IMAP. Le contrôle de santé de Traefik (`GET /`, délai de 5 s) échoue, et **Traefik retire Roundcube** (`traefik_service_server_up` = 0 de 13:55:45 à 13:58:45). Il répond alors lui-même **503** à toutes les requêtes. Les connexions qui passent échouent en **401** (IMAP injoignable).
 5. Après le test, GreenMail reste inutilisable, comme la première fois : `docker compose restart mailserver`.
 
-**Conclusion** : le goulot est **toujours GreenMail**, mais il est repoussé de 60 à 80-100 VU, et la base de données n'est plus un point de défaillance. Un point nouveau : la taille de la boîte n'est pas la cause principale. Au moment de l'OOM, la boîte contenait au plus ~2 000 petits e-mails (quelques Ko chacun), bien moins que 640 Mio. Les erreurs apparaissent dans le traitement des sessions IMAP (`FETCH`) : la mémoire est consommée par la **concurrence** (une session IMAP par requête Roundcube, 80 en parallèle) plus que par le stockage. C'était déjà suggéré par la mesure complémentaire de la section 5 (doubler la boîte ne coûtait que 10 à 30 % de latence). Faute de métriques JVM (aucun exportateur JMX), l'occupation du tas n'est pas mesurée : c'est une **hypothèse étayée**, pas une mesure. Prochaine étape : un serveur IMAP de production (Dovecot, stockage sur disque), ou au minimum un exportateur JVM pour mesurer le tas.
+**Conclusion** : le goulot est **toujours GreenMail**, mais il est repoussé de 60 à 80-100 VU, et la base de données n'est plus un point de défaillance. Un point nouveau : la taille de la boîte n'est pas la cause principale. Au moment de l'OOM, la boîte contenait au plus ~2 000 petits e-mails (quelques Ko chacun), bien moins que 640 Mio. Les erreurs apparaissent dans le traitement des sessions IMAP (`FETCH`) : la mémoire est consommée par la **concurrence** (une session IMAP par requête Roundcube, 80 en parallèle) plus que par le stockage. C'était déjà suggéré par la mesure complémentaire du § 4.10.5 (doubler la boîte ne coûtait que 10 à 30 % de latence). Faute de métriques JVM (aucun exportateur JMX), l'occupation du tas n'est pas mesurée : c'est une **hypothèse étayée**, pas une mesure. Prochaine étape : un serveur IMAP de production (Dovecot, stockage sur disque), ou au minimum un exportateur JVM pour mesurer le tas.
 
-##### 8.5 Ce que la seconde campagne a révélé sur la supervision
+##### 4.10.10.5 Ce que la seconde campagne a révélé sur la supervision
 
 La boucle a aussi servi de test pour la supervision corrigée :
 
 - ✅ **Plus de panne silencieuse en HTTP 200** : les erreurs sont maintenant de vrais codes HTTP (503 et 401) et apparaissent dans k6 et dans le panneau « Erreurs HTTP » (capture 46).
 - ✅ `ServeurMailIndisponible` s'est déclenchée **pendant** le test, et non plus après. Ses e-mails n'ont pu partir qu'au redémarrage de GreenMail (14:02, capture 49 : la liste montre les envois en attente arrivés d'un coup). C'est la limite déjà signalée : le canal d'alerte dépend du serveur surveillé.
-- ❌ **Deux nouveaux angles morts**, corrigés ensuite (section 9) :
+- ❌ **Deux nouveaux angles morts**, corrigés ensuite (§ 4.10.11) :
   1. **`TauxErreurs5xxEleve` ne s'est pas déclenchée** alors que 99 % des requêtes échouaient. Elle est calculée sur `traefik_service_requests_total{service="roundcube@file"}`, or un 503 renvoyé par Traefik faute de serveur sain n'est attribué à aucun service. Il n'apparaît que dans `traefik_entrypoint_requests_total` (jusqu'à 2 295 réponses 503/s). Correction proposée : calculer le taux sur l'entrypoint `web`, et alerter sur `traefik_service_server_up == 0`.
   2. **`WebmailIndisponible` et `WebmailPageErreur` ne se sont pas déclenchées** : leurs sondes échouaient une fois sur deux (Traefik remettait Roundcube en service entre deux contrôles), et chaque succès remettait à zéro le délai `for: 1m`. Correction proposée : une condition sur la proportion d'échecs, par exemple `avg_over_time(probe_success[3m]) < 0.7`.
-- ⚠️ `ForceBruteConnexion` sur l'adresse de k6 : les connexions refusées faute d'IMAP (401) sont comptées comme des mots de passe erronés. C'est un faux positif connu : la règle Loki ne distingue pas les deux cas. Corrigé en section 9.
+- ⚠️ `ForceBruteConnexion` sur l'adresse de k6 : les connexions refusées faute d'IMAP (401) sont comptées comme des mots de passe erronés. C'est un faux positif connu : la règle Loki ne distingue pas les deux cas. Corrigé au § 4.10.11.
 
-##### 8.6 Captures
+##### 4.10.10.6 Captures
 
 ![Avant / après : charge et réponse](captures/46-k6-avant-apres-charge-reponse.png)
 *Capture 46 — Tableau « Tests de charge k6 », AVANT (gauche) et APRÈS (droite) les corrections, même profil de stress. Après : 3 252 e-mails envoyés au lieu de 1 065, parcours réussis jusqu'à 9,4/s, pas d'échec avant la chute de GreenMail. À droite, le bloc d'erreurs HTTP (13:55 à 14:00) correspond aux 503 de Traefik.*
@@ -961,7 +1194,7 @@ La boucle a aussi servi de test pour la supervision corrigée :
 *Capture 47 — Même comparaison, rangée « Effet sur la plateforme ». Avant : 153 processus Apache, Roundcube à 100 % de sa mémoire, GreenMail plafonné à 1 cœur. Après : 86 processus au plus, Roundcube sous sa limite jusqu'à 100 VU, puis GreenMail à 706 % de CPU (ramasse-miettes) : le nouveau goulot.*
 
 ![Sonde de contenu pendant l'incident provoqué](captures/48-dashboard-application-page-erreur.png)
-*Capture 48 — Tableau Application, PostgreSQL saturé volontairement (14:08 à 14:10) : « Webmail (page de connexion fonctionnelle) » en échec, alors que « Webmail (via Traefik) » reste vert. C'est l'angle mort de la section 6, désormais visible.*
+*Capture 48 — Tableau Application, PostgreSQL saturé volontairement (14:08 à 14:10) : « Webmail (page de connexion fonctionnelle) » en échec, alors que « Webmail (via Traefik) » reste vert. C'est l'angle mort du § 4.10.6, désormais visible.*
 
 ![E-mail WebmailPageErreur](captures/49-mail-alerte-page-erreur.png)
 *Capture 49 — E-mail « [ALERTE CRITICAL] Webmail en erreur (page de connexion inutilisable) » reçu dans `alertes@`, puis sa résolution (14:10). Plus bas, les alertes du stress, envoyées d'un coup à 14:02, après le redémarrage de GreenMail.*
@@ -969,7 +1202,7 @@ La boucle a aussi servi de test pour la supervision corrigée :
 ![k6 en terminal, stress après corrections](captures/50-k6-terminal-stress-apres.png)
 *Capture 50 — Sortie de k6, stress APRÈS : seuils franchis (attendu pour un stress), 3 240 e-mails envoyés.*
 
-##### 8.7 Difficultés
+##### 4.10.10.7 Difficultés
 
 | Problème | Correction |
 |---|---|
@@ -980,18 +1213,18 @@ La boucle a aussi servi de test pour la supervision corrigée :
 
 **Limites** : une seule campagne de chaque côté, sur la même machine (variance non mesurée) ; les trois corrections ont été appliquées ensemble, leurs effets ne sont donc pas isolés un par un. On peut seulement les attribuer à partir des métriques : 0 « too many clients » pour Apache/PostgreSQL, CPU de GreenMail à 60 VU pour la JVM et la boîte.
 
-#### 9. Correction des angles morts de l'alerting
+#### 4.10.11 Correction des angles morts de l'alerting
 
-**Objectif** : corriger les trois défauts de l'alerting révélés par le stress de la section 8, les couvrir par des tests, puis prouver sur une vraie panne que les bonnes alertes partent, et que la fausse ne part plus.
+**Objectif** : corriger les trois défauts de l'alerting révélés par le stress du § 4.10.10, les couvrir par des tests, puis prouver sur une vraie panne que les bonnes alertes partent, et que la fausse ne part plus.
 
-##### 9.1 Corrections
+##### 4.10.11.1 Corrections
 
-| Angle mort (section 8.5) | Correction | Fichiers |
+| Angle mort (§ 4.10.10.5) | Correction | Fichiers |
 |---|---|---|
 | `TauxErreurs5xxEleve` muette à 99 % d'échecs : un 503 de Traefik « sans serveur sain » n'est attribué à aucun service | Taux calculé sur le **point d'entrée** `traefik_entrypoint_requests_total{entrypoint="web"}`. Nouvelle alerte critical **`TraefikAucunServeurSain`** : `max by (service) (avg_over_time(traefik_service_server_up{service="roundcube@file"}[3m])) < 0.8`. Tableau Application : 5xx et classes de statut mesurés au point d'entrée, courbe « Roundcube retiré par Traefik ». | `alert.rules.yml`, `generer_dashboards.py` |
 | Sondes instables : un succès sur deux remettait à zéro le délai `for: 1m` de `WebmailIndisponible` et `WebmailPageErreur` | **Proportion de réussite sur 5 min** : `avg_over_time(probe_success[5m]) < 0.8` (au moins 5 échecs sur 20 sondes, consécutifs ou non), `for: 30s` contre une fenêtre presque vide après un redémarrage de Prometheus. Même règle pour `ServeurMailIndisponible` (IMAP et SMTP). | `alert.rules.yml` |
 | Faux positif `ForceBruteConnexion` : pendant une panne IMAP, chaque connexion échoue (401), quel que soit le mot de passe | **Inhibition dans Alertmanager**. Source : `ImapEnEchecRecent`, une alerte technique (`severity: info`, routée vers le récepteur vide `aucun`), active tant qu'une sonde IMAP a échoué dans les **7** dernières minutes (`min_over_time(probe_success{job="blackbox-imap"}[7m]) == 0`). Route dédiée à `ForceBruteConnexion` avec `group_wait: 45s` : l'inhibition n'est vérifiée qu'à l'envoi, et la sonde IMAP passe toutes les 15 s. | `alert.rules.yml`, `alertmanager.yml` |
-| Bonus : tas Java de GreenMail non mesuré (hypothèse de la section 8.4) | Image `mailserver/Dockerfile` : GreenMail 2.1.16 + agent **JMX exporter 1.7.0** (téléchargé depuis la publication GitHub, empreinte SHA-256 vérifiée par `ADD --checksum`). Agent lancé par `-javaagent`, port interne 9404, job `greenmail-jvm`. MBeans applicatifs exclus : seules les métriques `jvm_*` sont exportées. Panneaux « tas Java » et « ramasse-miettes » (tableaux k6 et Infrastructure), colonnes dans `test_charge.py`. | `mailserver/`, `docker-compose.app.yml`, `prometheus.yml` |
+| Bonus : tas Java de GreenMail non mesuré (hypothèse du § 4.10.10.4) | Image `mailserver/Dockerfile` : GreenMail 2.1.16 + agent **JMX exporter 1.7.0** (téléchargé depuis la publication GitHub, empreinte SHA-256 vérifiée par `ADD --checksum`). Agent lancé par `-javaagent`, port interne 9404, job `greenmail-jvm`. MBeans applicatifs exclus : seules les métriques `jvm_*` sont exportées. Panneaux « tas Java » et « ramasse-miettes » (tableaux k6 et Infrastructure), colonnes dans `test_charge.py`. | `mailserver/`, `docker-compose.app.yml`, `prometheus.yml` |
 
 **Tests** (`promtool test rules`, tous verts) :
 - sondes qui oscillent (une sur deux) : les trois alertes de sonde partent ;
@@ -1003,7 +1236,7 @@ La boucle a aussi servi de test pour la supervision corrigée :
 
 promtool ne teste pas Alertmanager. Pour l'inhibition, **`scripts/verifier_inhibition.py`** envoie deux alertes synthétiques à l'API d'Alertmanager et vérifie que `ForceBruteConnexion` est `suppressed`, inhibée par `ImapEnEchecRecent` (résultat : OK). `amtool check-config` et `amtool config routes test` valident la configuration et le routage.
 
-##### 9.2 Preuve sur une vraie panne : profil `stresscourt`
+##### 4.10.11.2 Preuve sur une vraie panne : profil `stresscourt`
 
 Nouveau profil k6 : paliers de 2 min à 40, 80 et 100 VU, puis **130 VU pendant 5 min**, pour laisser aux alertes à fenêtre de 5 min le temps de partir. Boîte allégée à chaque palier. Les états d'Alertmanager ont été relevés toutes les 10 s pendant le test et jusqu'au retour au calme.
 
@@ -1024,7 +1257,7 @@ Nouveau profil k6 : paliers de 2 min à 40, 80 et 100 VU, puis **130 VU pendant 
 | 01:05:39 | `ForceBruteConnexion` | **résolue, sans avoir jamais été active** |
 | 01:06:20 | `ImapEnEchecRecent` | résolue (41 s de marge) |
 
-| | Stress de la section 8 (règles d'avant) | `stresscourt` (règles corrigées) |
+| | Stress du § 4.10.10 (règles d'avant) | `stresscourt` (règles corrigées) |
 |---|---|---|
 | `TauxErreurs5xxEleve` | ❌ muette (99 % d'échecs) | ✅ 2 min après le début du palier de 130 VU |
 | `TraefikAucunServeurSain` | (n'existait pas) | ✅ |
@@ -1034,7 +1267,7 @@ Nouveau profil k6 : paliers de 2 min à 40, 80 et 100 VU, puis **130 VU pendant 
 
 La panne elle-même est reproductible : GreenMail cède à 130 VU dans les deux essais, et l'objectif de latence est manqué dès 100 VU (p95 de 1 955 et 2 116 ms).
 
-##### 9.3 Le tas Java de GreenMail enfin mesuré
+##### 4.10.11.3 Le tas Java de GreenMail enfin mesuré
 
 | Palier (`stresscourt`, 2 essais) | 40 VU | 80 VU | 100 VU | 130 VU |
 |---|---:|---:|---:|---:|
@@ -1043,16 +1276,16 @@ La panne elle-même est reproductible : GreenMail cède à 130 VU dans les deux 
 | CPU GreenMail | 13 / 12 % | 57 / 52 % | 130 / 104 % | 704 / 680 % |
 | `OutOfMemoryError` (test entier) | | | | 91 / 33 |
 
-L'hypothèse de la section 8.4 est désormais **mesurée** : le tas grossit avec la **concurrence**, alors que la boîte est allégée à chaque palier (au plus ~1 300 e-mails). Il passe de 317 à 587 Mio entre 40 et 100 VU, puis sature à 130 VU. G1 passe alors 96 à 98 % du temps en collection de la vieille génération (« G1 Old Generation », capture 54), avant l'`OutOfMemoryError`. Pendant cette tempête de ramasse-miettes, l'agent JMX lui-même ne répond plus : la courbe s'interrompt de 00:57 à 00:59 (capture 54). L'absence de données est alors un symptôme, et la sonde IMAP prend le relais.
+L'hypothèse du § 4.10.10.4 est désormais **mesurée** : le tas grossit avec la **concurrence**, alors que la boîte est allégée à chaque palier (au plus ~1 300 e-mails). Il passe de 317 à 587 Mio entre 40 et 100 VU, puis sature à 130 VU. G1 passe alors 96 à 98 % du temps en collection de la vieille génération (« G1 Old Generation », capture 54), avant l'`OutOfMemoryError`. Pendant cette tempête de ramasse-miettes, l'agent JMX lui-même ne répond plus : la courbe s'interrompt de 00:57 à 00:59 (capture 54). L'absence de données est alors un symptôme, et la sonde IMAP prend le relais.
 
-##### 9.4 Limites qui demeurent
+##### 4.10.11.4 Limites qui demeurent
 
 - **Inhibition** : une vraie force brute pendant une panne IMAP serait masquée. La série `roundcube:connexions_echouees_5m:par_ip` reste visible dans Grafana et Prometheus. La fenêtre de 7 min a été réglée sur une mesure (41 s de marge au second essai) : à réviser si le retard de Loki augmente.
 - **Résolution plus lente** : une alerte fondée sur une proportion se résout quand la proportion repasse au-dessus de 80 %. `WebmailIndisponible` s'est résolue 1 min 40 après le redémarrage, `ServeurMailIndisponible` 2 min 40 après.
 - **Effet de traîne** : à la résolution de `WebmailIndisponible` (01:02:19), `TauxErreurs5xxEleve` n'est plus inhibée, alors que son taux sur 5 min dépasse encore le seuil. Elle redevient active 50 s. Déjà notifiée, elle n'a pas renvoyé d'e-mail.
 - **Canal d'alerte = serveur surveillé** : Alertmanager a tenté ~17 envois entre 00:53 et 00:59, dont ~5 ont échoué (SMTP de GreenMail tombé). Les e-mails acceptés avant la chute ont été effacés par le redémarrage (GreenMail garde tout en mémoire). La boîte ne montre donc que les résolutions (capture 55). Un second canal (webhook) reste la vraie correction.
 
-##### 9.5 Captures
+##### 4.10.11.5 Captures
 
 ![Alertes pendant l'effondrement](captures/51-prometheus-alertes-effondrement.png)
 *Capture 51 — Prometheus pendant l'effondrement (premier essai, 00:41) : `TauxErreurs5xxEleve` (97 %, calculée au point d'entrée), `TraefikAucunServeurSain` (67 %), sondes en proportion, `ImapEnEchecRecent`, et `ForceBruteConnexion` « firing » côté Prometheus (49 échecs).*
@@ -1067,9 +1300,9 @@ L'hypothèse de la section 8.4 est désormais **mesurée** : le tas grossit avec
 *Capture 54 — Rangée « Effet sur la plateforme » : tas Java de GreenMail jusqu'à 639 Mio sur 640, puis 95 % du temps en « G1 Old Generation » ; interruption des métriques JVM pendant la tempête de ramasse-miettes.*
 
 ![Boîte alertes@ après stresscourt](captures/55-mails-alertes-stresscourt.png)
-*Capture 55 — Boîte `alertes@` après le redémarrage de GreenMail : résolutions de `TraefikAucunServeurSain`, `WebmailPageErreur`, `WebmailIndisponible`, `TauxErreurs5xxEleve` et `ServeurMailIndisponible`, et **aucune** alerte de force brute. Les e-mails d'alerte envoyés avant la chute de GreenMail ont été perdus au redémarrage (voir 9.4).*
+*Capture 55 — Boîte `alertes@` après le redémarrage de GreenMail : résolutions de `TraefikAucunServeurSain`, `WebmailPageErreur`, `WebmailIndisponible`, `TauxErreurs5xxEleve` et `ServeurMailIndisponible`, et **aucune** alerte de force brute. Les e-mails d'alerte envoyés avant la chute de GreenMail ont été perdus au redémarrage (voir § 4.10.11.4).*
 
-##### 9.6 Difficultés
+##### 4.10.11.6 Difficultés
 
 | Problème | Correction |
 |---|---|
@@ -1079,7 +1312,7 @@ L'hypothèse de la section 8.4 est désormais **mesurée** : le tas grossit avec
 | Check « Trivy » (code scanning) rouge sur la PR : `mailserver/Dockerfile` sans `USER` (DS-0002, high) ni `HEALTHCHECK` (DS-0026) ; l'image de base tourne pourtant sous `greenmail` | `USER 999:999` et `HEALTHCHECK` explicites ; `trivy config` : 0 problème |
 | La capture en direct d'Alertmanager attendait `ForceBruteConnexion`, qui n'arrive qu'en fin de palier (comptage Loki en retard) | Capture déclenchée à l'apparition de l'alerte dans Alertmanager |
 
-### Phase 10 bis — Conformité au cahier des charges
+### 4.11 Phase 10 bis — Conformité au cahier des charges
 
 **Objectif.** Relire le cahier des charges phrase par phrase et combler les écarts :
 
@@ -1092,7 +1325,7 @@ L'hypothèse de la section 8.4 est désormais **mesurée** : le tas grossit avec
 
 Sept points, un commit intermédiaire chacun. Les points 1 et 2 ont été fusionnés par la PR #11, les points 3 à 7 par la PR #19.
 
-#### 1. Livraison continue : image signée, agent en mode pull, retour arrière automatique
+#### 4.11.1 Livraison continue : image signée, agent en mode pull, retour arrière automatique
 
 ```text
 security.yml (main) ─► deploy-dast.yml ─► publication.yml ─► ghcr.io :SHA + :main (cosign)
@@ -1118,15 +1351,15 @@ security.yml (main) ─► deploy-dast.yml ─► publication.yml ─► ghcr.io
 | 09:38:16 → 09:39:52 | Déploiement de la version cassée : sondes **0/6** → **RETOUR ARRIÈRE** automatique |
 | 09:41:13 | Version précédente de nouveau en service, sondes 6/6 ; annotation « retour-arriere » ; alerte `DeploiementAnnule` |
 
-**Du push sur `main` à la production : 9 min 15 s** (09:26:56 → 09:36:11), dont 6 min 30 s d'analyses et de DAST. La signature ne suffit pas : la version cassée était correctement signée, et ce sont les sondes qui l'ont refusée. La version saine a été déployée en **1 min 24 s** après sa détection. La version cassée a été retirée **3 min** après sa détection. Pendant ce temps, `WebmailPageErreur` est partie (issue #12, point 5).
+**Du push sur `main` à la production : 9 min 15 s** (09:26:56 → 09:36:11), dont 6 min 30 s d'analyses et de DAST. La signature ne suffit pas : la version cassée était correctement signée, et ce sont les sondes qui l'ont refusée. La version saine a été déployée en **1 min 24 s** après sa détection. La version cassée a été retirée **3 min** après sa détection. Pendant ce temps, `WebmailPageErreur` est partie (issue #12, § 4.11.5).
 
-#### 2. Synchronisation DefectDojo automatique
+#### 4.11.2 Synchronisation DefectDojo automatique
 
 `scripts/sync_defectdojo.py --boucle 300` tourne dans un conteneur (`defectdojo-sync`). Il interroge l'API GitHub toutes les 5 min et importe chaque nouvelle exécution terminée sur `main`. Le CLI `gh` n'est plus nécessaire. Le téléchargement se limite aux artefacts de rapports, et chaque archive est contrôlée (chemins sortant du dossier refusés).
 
 Premier cycle : import des exécutions 47722023223 (Sécurité) et 47722238508 (DAST). Le tableau Sécurité affiche la tuile « Synchronisation automatique » ; l'alerte `SynchronisationDefectDojoEnRetard` se déclenche après 30 min sans vérification.
 
-#### 3. Expérience utilisateur : parcours synthétique, Apdex, SLO 99 %
+#### 4.11.3 Expérience utilisateur : parcours synthétique, Apdex, SLO 99 %
 
 Un parcours k6 tourne **chaque minute** avec un compte dédié (`synthetique@`) :
 
@@ -1159,7 +1392,7 @@ Au repos, les étapes durent 0,3 à 0,45 s.
 - **Cause.** La sortie remote write de k6 n'envoie que les séries qui ont reçu un échantillon. Les séries « tolere » ou « echec », initialisées à 0 au démarrage, devenaient périmées (stale) au bout de 5 min. Une catégorie absente vidait alors le calcul de l'Apdex. Un nouvel échec faisait renaître la série à N+1 : `increase()` ne le voyait pas, et l'alerte de budget se résolvait puis repartait (issues #13 et #17).
 - **Correctif.** Chaque série reçoit +0 à **chaque** parcours. Les règles comptent 0 pour une catégorie absente. Un test promtool de non-régression a été ajouté ; il échoue sur les anciennes règles.
 
-#### 4. Détection d'anomalies (référence dynamique)
+#### 4.11.4 Détection d'anomalies (référence dynamique)
 
 Les seuils fixes de la phase 5 restent. S'y ajoutent (`anomalies.rules.yml`, 9 alertes étiquetées `detection: dynamique | prevision`) :
 
@@ -1186,7 +1419,7 @@ Tests promtool couvrant :
 - une fuite mémoire ;
 - un tas Java qui se remplit.
 
-#### 5. Gestion des incidents : runbooks, issues GitHub automatiques
+#### 4.11.5 Gestion des incidents : runbooks, issues GitHub automatiques
 
 - **30 runbooks** (`docs/runbooks/`), un par alerte, avec la même structure : signification, impact, diagnostic (commandes et requêtes), remédiation, après l'incident. Chaque e-mail porte un bouton **« Procédure (runbook) »** (capture 63).
 - **Webhook `incidents-github`.** Alertmanager envoie les alertes critical à un petit service (Python standard, sans port publié, jeton dans `.env` uniquement) :
@@ -1198,17 +1431,17 @@ Tests promtool couvrant :
 
 | Issue | Alerte | Ouverte | Fermée |
 |---|---|---|---|
-| #12 | `WebmailPageErreur` (pendant la version cassée du point 1) | 09:40:47 | 09:48:46 |
+| #12 | `WebmailPageErreur` (pendant la version cassée du § 4.11.1) | 09:40:47 | 09:48:46 |
 | #13 | `BudgetErreurConsommationRapide` | 09:43:18 | 09:44:19 |
 | #14 | `TraefikAucunServeurSain` | 09:43:21 | 09:47:20 |
 | #15 | `ConteneurArrete` | 09:43:46 | 09:44:45 |
 | #16 | `WebmailIndisponible` | 09:44:01 | 09:49:00 (5 min 15 s, capture 64) |
-| #17 | `BudgetErreurConsommationRapide` (série périmée, voir le point 3) | 09:48:19 | 09:49:18 |
-| #18 | `TauxErreurs5xxEleve` (inhibition levée, effet de traîne, phase 10 § 9.4) | 09:49:06 | 09:50:05 |
+| #17 | `BudgetErreurConsommationRapide` (série périmée, voir le § 4.11.3) | 09:48:19 | 09:49:18 |
+| #18 | `TauxErreurs5xxEleve` (inhibition levée, effet de traîne, § 4.10.11.4) | 09:49:06 | 09:50:05 |
 
 Toutes les issues se sont fermées sans intervention. Les e-mails sont partis en parallèle : l'issue est un second canal, qui ne dépend pas du serveur mail surveillé.
 
-#### 6. Job « Tests » obligatoire
+#### 4.11.6 Job « Tests » obligatoire
 
 Nouveau job de `security.yml`, check obligatoire de `main` comme la security gate (2 min 19 s) :
 
@@ -1222,7 +1455,7 @@ Nouveau job de `security.yml`, check obligatoire de `main` comme la security gat
 
 Les tests ont aussitôt trouvé un défaut dans l'agent : les chemins par défaut étaient figés à l'import, ce qui empêchait de les rediriger. Le premier passage en CI a fait remonter une alerte Semgrep (`use-defused-xml-parse`) dans le script de résumé JUnit. Corrigée, sans exception.
 
-#### 7. Matrice de conformité
+#### 4.11.7 Matrice de conformité
 
 [conformite.md](conformite.md) associe chacune des 40 exigences à ses preuves et à ses captures : 7 objectifs, 3 blocs, 12 besoins, 10 étapes du scénario et 8 livrables. **Restent non couverts ou partiels :**
 
@@ -1232,7 +1465,9 @@ Les tests ont aussitôt trouvé un défaut dans l'agent : les chemins par défau
 - la capture 21 (bloc de fusion d'une PR bloquée, prévue en phase 11) ;
 - un SLO encore jeune.
 
-#### Captures
+Les quatre premiers points ont été traités en phases 11 (§ 4.12) et 12 (§ 4.13), hors support de diapositives ; le SLO mûrit avec le temps (§ 7.2).
+
+#### 4.11.8 Captures
 
 ![Publication de l'image](captures/56-github-publication.png)
 *Capture 56 — « Publication de l'image » #1, déclenchée par `workflow_run` après la DAST sur `main` (commit `6a6008c`) : un job, 1 min 19 s.*
@@ -1270,7 +1505,7 @@ Les tests ont aussitôt trouvé un défaut dans l'agent : les chemins par défau
 ![Protection de main](captures/67-github-protection-main.png)
 *Capture 67 — Protection de `main` : checks obligatoires « Security gate (politique de blocage) » et « Tests » (reconstitution à partir de l'API : page réservée au propriétaire).*
 
-#### Difficultés
+#### 4.11.9 Difficultés
 
 | Problème | Correction |
 |---|---|
@@ -1282,7 +1517,7 @@ Les tests ont aussitôt trouvé un défaut dans l'agent : les chemins par défau
 | Projection mémoire illisible (pics à 6 000 %, Roundcube à 931 % une heure après son redémarrage) | Tableau : axe borné à 200 % et projection réservée aux conteneurs démarrés depuis plus d'une heure ; alertes conditionnées à un usage réel (> 60 % de la limite) |
 | Check « Semgrep OSS » rouge sur la PR #19 (`use-defused-xml-parse`) | Résumé JUnit lu sans analyseur XML |
 
-### Phase 11 — Scénario de démonstration de bout en bout
+### 4.12 Phase 11 — Scénario de démonstration de bout en bout
 
 **Objectif.** Combler le seul trou de la matrice de conformité : l'étape 1 du scénario de
 validation (une vulnérabilité dans le **code** du webmail, détectée par SAST) et le parcours
@@ -1290,7 +1525,7 @@ complet en une seule séquence. Il fallait aussi préparer une démonstration de
 en 15 minutes, rejouable, avec plan B. Le scénario détaillé est dans
 [scenarios-demo.md](scenarios-demo.md).
 
-#### 1. Check DAST obligatoire
+#### 4.12.1 Check DAST obligatoire
 
 Jusqu'ici, la protection de `main` exigeait « Security gate (politique de blocage) » et
 « Tests ». La gate DAST tournait sur chaque PR sans être exigée : une alerte ZAP High
@@ -1299,7 +1534,7 @@ obligatoires (API `branches/main/protection/required_status_checks/contexts`). L
 s'exécute sur l'événement `pull_request`, donc sur le commit de la PR : l'exiger ne bloque pas
 les PR qui ne touchent pas à l'application.
 
-#### 2. Plugin vulnérable `annuaire_demo`
+#### 4.12.2 Plugin vulnérable `annuaire_demo`
 
 Un vrai plugin Roundcube (`rcube_plugin`, action AJAX `plugin.annuaire_demo-rechercher`) qui
 cherche dans le carnet d'adresses de l'utilisateur connecté. La version vulnérable
@@ -1329,7 +1564,7 @@ la branche existe). La correction suit donc la procédure d'un vrai secret publi
 fermeture de la PR, suppression de la branche, puis correction sur une branche propre
 (`demo-correction`).
 
-#### 3. Sévérités alignées entre la gate et DefectDojo
+#### 4.12.3 Sévérités alignées entre la gate et DefectDojo
 
 À la première préparation, DefectDojo a importé les deux résultats en **High**, alors que la
 gate les comptait **Critical**. L'analyseur Semgrep de DefectDojo convertit « ERROR » en High,
@@ -1344,7 +1579,7 @@ et la plateforme aurait affiché deux sévérités différentes pour la même fa
 
 Le conteneur `defectdojo-sync` a été reconstruit (1.1.0).
 
-#### 4. `scripts/demo_soutenance.py` et `scripts/remise_a_zero_demo.py`
+#### 4.12.4 `scripts/demo_soutenance.py` et `scripts/remise_a_zero_demo.py`
 
 Le guide déroule 15 étapes. Pour chacune, il exécute l'action, affiche ce qu'il faut montrer
 (URL ouvertes), la phrase à dire au jury, puis attend Entrée, et chronomètre l'étape.
@@ -1362,7 +1597,7 @@ Le guide déroule 15 étapes. Pour chacune, il exécute l'action, affiche ce qu'
 - il réimporte `main` dans DefectDojo et vide la boîte `alertes@` ;
 - il vérifie que tout est UP et relève la RAM et le CPU de toutes les piles.
 
-#### 5. Répétition chronométrée (7 décembre 2026)
+#### 4.12.5 Répétition chronométrée (7 décembre 2026)
 
 Démonstration jouée en entier en mode rapide, avec `--simuler` (chaque étape dure au moins son
 temps de parole prévu) : **15 min 01 s** (`docs/chrono-repetition-20261207.md`).
@@ -1384,7 +1619,7 @@ ghcr.io (`Name or service not known`). Il a réessayé chaque minute sans interv
 déployé dès le retour du DNS. C'est le comportement voulu d'un agent en mode pull. Le scénario
 prévoit ce cas dans le plan B.
 
-#### Captures
+#### 4.12.6 Captures
 
 ![Fusion bloquée](captures/21-github-pr-fusion-bloquee.png)
 *Capture 21 — PR #21 (plugin vulnérable) vue par le propriétaire : « Merging is blocked », « Security gate (politique de blocage) » en échec et marquée *Required*, bouton de fusion désactivé.*
@@ -1419,7 +1654,7 @@ prévoit ce cas dans le plan B.
 ![Application](captures/77-dashboard-application-demo.png)
 *Capture 77 — Tableau Application pendant le même test : temps de réponse, disponibilité, aucune erreur.*
 
-#### Difficultés
+#### 4.12.7 Difficultés
 
 | Problème | Correction |
 |---|---|
@@ -1428,3 +1663,337 @@ prévoit ce cas dans le plan B.
 | DefectDojo en High, gate en Critical : pas d'alerte | Sévérités alignées sur `policy.yml` à l'import (`sync_defectdojo.py`, image 1.1.0) |
 | Captures GitHub : `networkidle` jamais atteint sur les pages de checks | `load` + attente fixe |
 | Coupure DNS de ~10 min vers ghcr.io depuis l'agent | Aucune : l'agent réessaie seul ; ajouté au plan B |
+
+### 4.13 Phase 12 — Documentation finale
+
+**Objectif.** Rendre le projet lisible par quelqu'un qui ne l'a pas construit : un rapport consolidé, un guide pour préparer la soutenance, un README qui suffit pour installer et démarrer, et des versions Word et PDF du rapport qui se lisent sans GitHub.
+
+#### 4.13.1 Rapport consolidé
+
+Ce rapport a été restructuré :
+
+- page de titre, sommaire, introduction et problématique (§ 1), objectifs (§ 2) ;
+- architecture (§ 3) : schéma complet, versions, justification de chaque outil **et des alternatives écartées**, réseaux et exposition ;
+- une section par phase (§ 4), numérotée de façon continue. Les renvois internes (« section 8 », « 9.4 »…) ont été réécrits avec les nouveaux numéros ;
+- résultats chiffrés (§ 5), conformité au cahier des charges (§ 6), limites et risques acceptés (§ 7), conclusion et perspectives (§ 8) ;
+- un index des captures (annexe A).
+
+#### 4.13.2 Guide de soutenance
+
+[guide-soutenance.md](guide-soutenance.md) : chaque composant expliqué simplement (ce que c'est, pourquoi ce choix, son rôle dans le projet, le fichier qui le configure), un glossaire (SAST, DAST, SCA, CVE, CWE, SARIF, CI/CD, SLO, Apdex, p95, VU…) et 30 questions probables du jury avec des réponses courtes.
+
+#### 4.13.3 README
+
+Relu commande par commande, sans rien arrêter ni recréer (la démonstration est prête) : prérequis (Docker, Git, GitHub CLI, Python et ses dépendances), préparation du `.env`, ordre de démarrage des quatre piles (app → observabilité → sécurité → déploiement), interfaces, arrêt. Corrigé : URL réelle du dépôt, script `upload_defectdojo.py` cité mais inexistant (c'est `sync_defectdojo.py`), environnement Python non décrit, phrase obsolète sur les fichiers Compose « ajoutés au fil des phases », lien vers la section avant/après du rapport.
+
+#### 4.13.4 Versions Word et PDF
+
+`scripts/generer_rapport.py` produit `docs/rapport.docx` et `docs/rapport.pdf` à partir de ce fichier, qui reste la seule source :
+
+1. **contrôles** avant toute génération : chaque image citée existe, chaque capture de `docs/captures/` est citée, la numérotation des captures est continue, les numéros de section se suivent, chaque lien interne (`#ancre`) pointe vers un titre existant, le sommaire est à jour ;
+2. **schémas Mermaid** rendus en PNG par `minlag/mermaid-cli` 12.0.1 (image épinglée par empreinte, en conteneur : rien à installer), avec un cache ;
+3. **Word** : pandoc 3.14, modèle de styles généré (tableaux bordés), images intégrées au fichier ;
+4. **PDF** : pandoc vers HTML autonome (images incluses), puis impression A4 par Chromium (Playwright, déjà utilisé pour les captures), avec numéros de page. Pas besoin d'installer LaTeX.
+
+Vérification : nombre d'images intégrées dans chaque fichier, puis ouverture du `.docx` dans Microsoft Word (export PDF par Word) et rendu de pages des deux fichiers pour contrôler à l'œil que les captures s'affichent (captures 78 et 79).
+
+#### 4.13.5 Captures
+
+![Page du rapport PDF](captures/78-rapport-pdf.png)
+*Capture 78 — Une page de `docs/rapport.pdf` (rendu de la page par PyMuPDF) : captures intégrées, légendes et numéro de page.*
+
+![Rapport Word ouvert dans Word](captures/79-rapport-docx-word.png)
+*Capture 79 — La même partie de `docs/rapport.docx`, telle que Microsoft Word la met en page (le document est ouvert par Word, exporté en PDF par Word, puis la page est rendue en image) : les captures intégrées s'affichent.*
+
+#### 4.13.6 Difficultés
+
+| Problème | Correction |
+|---|---|
+| Les schémas Mermaid ne sont pas interprétés par pandoc | Rendu en PNG par `mermaid-cli` en conteneur avant la conversion |
+| Les ancres GitHub (`#41-phase-1--initialisation`) et celles de pandoc diffèrent (pandoc retire le numéro en tête) | Lecture au format `gfm` : pandoc calcule alors les ancres comme GitHub, et les liens du sommaire fonctionnent dans les trois formats |
+| Insérer des numéros de section a décalé les renvois internes de la phase 10 (« section 8 » désignait l'ancienne numérotation) | Renvois réécrits en « § 4.10.10 » ; le contrôle des ancres et de la numérotation est automatique |
+| Le schéma complet (35 composants) devenait illisible une fois réduit à une page A4, vertical comme horizontal | Vue d'ensemble compacte en cinq blocs (§ 3.1), suivie du schéma complet sur sa propre page, à agrandir dans le PDF |
+| Les deux premières sous-parties « Captures » et « Difficultés » de la phase 10 étaient placées entre les points 7 et 8 | Numérotées 4.10.8 et 4.10.9 et précisées « (première campagne) » |
+
+## 5. Résultats chiffrés
+
+### 5.1 Réduction des vulnérabilités
+
+**Image du webmail** (Trivy, phase 6) : le premier scan a conduit à durcir `app/Dockerfile` (mises à jour de sécurité, suppression de la chaîne de compilation, puis passage sans root en phase 7).
+
+| Image | Total | Critical | High | Corrigeables |
+|---|---:|---:|---:|---:|
+| `roundcube/roundcubemail:1.7.7-apache` + configuration | 3 010 | 4 | 285 | 39 (dont 6 High OpenSSL) |
+| Image durcie du projet | **770 (−74 %)** | **1** | **92** | **0** |
+
+- **0 vulnérabilité corrigeable** dans l'image : tout ce qui pouvait être corrigé l'a été. Les 93 Critical et High restantes n'ont pas de correctif publié. Elles sont couvertes par 8 exceptions datées, regroupées selon leur exposition réelle dans Roundcube (§ 4.7.3).
+- **Dockerfile** : constat `DS-0002` (« image exécutée en root ») corrigé (1 High → 0), plutôt que couvert par une exception.
+- **DefectDojo** (état de `main`) : 0 Critical et 0 High actives, 96 vulnérabilités couvertes par une exception (93 Trivy, 3 ZAP), les mêmes chiffres que la gate.
+
+**Application en fonctionnement** (ZAP, phase 8) :
+
+| | Avant corrections | Après corrections |
+|---|---:|---:|
+| High | 0 | 0 |
+| Medium réels | 1 (CSP absente) | 0 pris en compte (3 faiblesses de la CSP imposées par Roundcube, acceptées jusqu'au 2027-06-02) |
+| Low réels | 3 (SameSite, bannière Apache, horodatages) | 1 (faux positif : horodatages de cache) |
+| Décision de la gate DAST | autorisée | autorisée |
+
+### 5.2 Tests de charge : avant et après les corrections
+
+Même profil `stress` (paliers de 2 min de 20 à 200 VU), même machine, même état de départ (§ 4.10.10.3).
+
+| Indicateur | Avant | Après | Évolution |
+|---|---:|---:|---|
+| Point de rupture (premier palier hors objectifs) | 60 VU | **80 VU** | +33 % d'utilisateurs simultanés |
+| Capacité utile (parcours complets par seconde) | 4,0 /s à 40 VU | **7,4 /s** à 80 VU | **+85 %** |
+| Latence p95 à 60 VU | 12 266 ms | **412 ms** | ÷ 30 |
+| Débit à 60 VU | 15,6 req/s | **54,1 req/s** | × 3,5 |
+| E-mails envoyés (parcours complets) | 1 059 | **3 240** | × 3 |
+| Échecs fonctionnels de 20 à 100 VU | 20 472 | **0** | |
+| Refus PostgreSQL « too many clients » | 136 391 | **0** | |
+| Processus Apache max | 153 | 86 | `MaxRequestWorkers` ≤ `max_connections` |
+
+Trois corrections, toutes désignées par l'observabilité : `MaxRequestWorkers` 80 (au lieu de 150, au-dessus des 100 connexions PostgreSQL), JVM de GreenMail réglée (tas de 640 Mio, G1), boîte allégée à chaque palier. Le goulot restant est GreenMail, serveur de test qui garde tout en mémoire : son tas sature à 130 VU (639 Mio sur 640, 96 à 98 % du temps en ramasse-miettes), mesuré grâce à l'exporter JMX ajouté (§ 4.10.11.3).
+
+En fonctionnement normal (k6 « charge », 20 VU, pendant la répétition de la démonstration) : p95 de 399 ms, p99 de 616 ms, 0 % d'erreurs.
+
+### 5.3 Délais de détection et d'alerte
+
+Mesurés sur de vrais incidents provoqués (horodatages de Prometheus, d'Alertmanager, du webhook et des e-mails reçus).
+
+| Incident | Début | Alerte active | Notification reçue | Délai total |
+|---|---|---|---|---:|
+| Force brute : 15 mots de passe faux (phase 5) | 13:31:46 (dernier essai) | 13:32:36 | e-mail 13:32:46 | **1 min 00 s** |
+| Roundcube arrêté (phase 5) | 13:39:05 | 13:40:46 | e-mail 13:40:47 | **1 min 42 s** |
+| Roundcube arrêté (phase 10 bis) | 09:41:32 | — | issues : `TraefikAucunServeurSain` 09:43:21, `ConteneurArrete` 09:43:46, `WebmailIndisponible` 09:44:01 | **1 min 49 s** (première issue) |
+| CPU de Roundcube saturé (phase 5) | 13:31:46 | 13:35:32 | e-mail 13:36:02 | 4 min 16 s (voulu : `rate` sur 2 min + `for: 2m`) |
+| Effondrement à 130 VU, règles corrigées (phase 10) | 00:54:13 (début du palier) | `TauxErreurs5xxEleve` 00:56:19 ; `WebmailIndisponible` 00:58:29 | e-mails aux mêmes heures | 2 min 06 s puis 4 min 16 s |
+| Push d'une dépendance critique (phase 9) | 22:08:48 (push) | 22:12:43 | e-mail 22:12:58 | **4 min 10 s**, dont 2 min de pipeline |
+| Version cassée déployée (phase 10 bis) | 09:38:16 (début du déploiement) | sondes 0/6 | retour arrière terminé 09:41:13 | **2 min 57 s** jusqu'au retour à la version saine |
+
+| Retour à la normale | Fin de l'incident | Notification de résolution | Délai |
+|---|---|---|---:|
+| Roundcube redémarré (phase 5) | 13:41:35 | e-mail `[RÉSOLU]` 13:42:49 | 1 min 14 s |
+| Roundcube redémarré (phase 10 bis) | 09:44:12 | issue #16 commentée et fermée 09:49:00 | 4 min 48 s (alerte à proportion sur 5 min) |
+| Vulnérabilité corrigée (phase 9) | 22:16:31 (réimport) | e-mail `[RÉSOLU]` 22:17:58 | 1 min 27 s |
+
+Deux défauts de l'alerting ont été trouvés **par les mesures** et corrigés : l'alerte 5xx muette pendant que Traefik répondait lui-même 503, et les sondes instables qui remettaient à zéro le délai `for` (§ 4.10.10.5 et 4.10.11). Un faux positif de force brute pendant une panne IMAP est désormais inhibé (0 e-mail au second essai).
+
+### 5.4 Chaîne push → production
+
+| Mesure | Durée |
+|---|---:|
+| Retour au développeur sur une PR (« Sécurité » : 4 analyses + gate + tests) | **2 min 41 s** |
+| « Sécurité » sur `main` | 2 min 00 s à 2 min 18 s |
+| « Déploiement et DAST » (pile dans le runner + ZAP + smoke k6) | 4 min 27 s à 4 min 45 s |
+| « Publication de l'image » (push ghcr.io + signature cosign) | 1 min 15 s à 1 min 19 s |
+| Agent : détection → déploiement vérifié (sondes 6/6) | 1 min 24 s |
+| **Total : push sur `main` → production** (7 décembre, PR #11) | **9 min 15 s** |
+| Total pendant la répétition (fusion de la PR #22), coupure DNS de ~10 min vers ghcr.io comprise | 18 min (~10 min sans la coupure) |
+
+La signature ne suffit pas à accepter une version : l'image cassée de démonstration était correctement signée, et ce sont les sondes qui l'ont refusée puis mise sur liste noire.
+
+### 5.5 Démonstration de bout en bout
+
+Les 10 étapes du scénario de validation (vulnérabilité dans le code → commit → pipeline → SAST → classification → blocage → déploiement de test → ZAP → charge k6 → Grafana) ont été jouées en une seule séquence avec `scripts/demo_soutenance.py` : **15 min 01 s** le 7 décembre 2026 (§ 4.12.5). Pendant le k6, les 28 conteneurs utilisaient 3,6 Gio de RAM (24 % de la VM Docker) et au plus 61 % des 8 cœurs.
+
+### 5.6 Volume de la plateforme
+
+| Élément | Nombre |
+|---|---:|
+| Piles Docker Compose / conteneurs | 4 / 28 (avec k6) |
+| Workflows GitHub Actions / checks obligatoires sur `main` | 3 / 3 |
+| Règles d'alerte Prometheus (seuils fixes, SLO, anomalies et prévisions) | 30 |
+| Runbooks (un par alerte) | 30 |
+| Tableaux de bord Grafana générés par code | 5 |
+| Tests pytest | 47 |
+| Règles Semgrep maison (testées) / règle Gitleaks maison | 4 / 1 |
+| Exceptions de sécurité actives (toutes datées) | 9 |
+| Pull requests fusionnées sous protection de `main` (dont celle de cette phase) | 15 |
+| Captures d'écran légendées | 79 |
+
+## 6. Conformité au cahier des charges
+
+Le détail (fichier de preuve pour chacune des 40 exigences) est dans [conformite.md](conformite.md). Synthèse :
+
+| Bloc du cahier des charges | Exigences | ✅ | 🟡 |
+|---|---:|---:|---:|
+| Objectif général et capacités attendues | 8 | 8 | 0 |
+| Application cible | 1 | 1 | 0 |
+| Architecture fonctionnelle (3 blocs + intégration) | 5 | 5 | 0 |
+| Besoins fonctionnels | 13 | 13 | 0 |
+| Scénario de validation | 10 | 10 | 0 |
+| Livrables | 8 | 7 | 1 |
+
+| Exigence | Réalisation | Captures | État |
+|---|---|---|---|
+| Intégration au dépôt de code | GitHub Actions, SARIF dans l'onglet Security, protection de `main`, issues d'incident, paquet ghcr.io | 13, 18, 20, 22, 57, 65 | ✅ |
+| SAST | Semgrep (`p/php`, `p/owasp-top-ten`, `p/secrets` + 4 règles Roundcube testées) | 13, 14, 69 | ✅ |
+| SCA | Trivy fs (dépendances, Dockerfile) et Trivy image | 14, 32 | ✅ |
+| Détection de secrets | Gitleaks sur tout l'historique de toutes les branches, règle `roundcube-des-key` | 16–19, 69 | ✅ |
+| DAST | OWASP ZAP : baseline + scan authentifié, gate DAST (check obligatoire) | 23–30 | ✅ |
+| Gestion des vulnérabilités et des risques | DefectDojo, synchronisation toutes les 5 min, exceptions datées, alerte d'expiration | 31–36, 72 | ✅ |
+| Règles de décision automatiques | `policy.yml` + `security_gate.py` ; agent : signature obligatoire, sondes, retour arrière | 16, 19, 21, 59 | ✅ |
+| Supervision de l'infrastructure | node_exporter, cAdvisor, JVM GreenMail, prévisions `predict_linear` | 05, 41, 44, 62 | ✅ |
+| Monitoring applicatif | Traefik (débit, erreurs, durée), sondes de contenu, traces, parcours synthétique, Apdex, SLO | 06, 40, 48, 60 | ✅ |
+| Centralisation des logs | Alloy → Loki, règle Loki de force brute | 02, 24 | ✅ |
+| Tableaux de bord | Infrastructure, Application, Sécurité, Tests de charge, Expérience utilisateur | 05–07, 39, 60 | ✅ |
+| Alerting et gestion des incidents | 30 alertes, Alertmanager (regroupement, inhibitions), e-mails avec runbook, issues GitHub | 08–12, 52, 63–65 | ✅ |
+| Containerisation et déploiement | Image construite une fois, analysée, signée, publiée ; agent en mode pull avec retour arrière | 56–59, 71 | ✅ |
+| Tests automatisés | Job « Tests » obligatoire : pytest, promtool, amtool, Semgrep `--test`, test fonctionnel | 66 | ✅ |
+| Architecture commune aux deux parties | Un réseau, un Prometheus, un Grafana, un Alertmanager pour la sécurité et l'exploitation | 10, 33, 34, 58 | ✅ |
+| Scénario de validation, étapes 1 à 6 (faille → commit → pipeline → SAST → classification → blocage) | Plugin `annuaire_demo` (injection SQL + clé en dur), PR #21 bloquée | 21, 68, 69, 72 | ✅ |
+| Scénario, étapes 7 à 10 (déploiement de test → ZAP → charge → Grafana) | Correction PR #22, chaîne de `main`, agent, k6, tableaux | 27, 28, 70, 71, 75–77 | ✅ |
+| Livrables 1 à 6 (architecture, pipelines, configuration des outils, collecteurs, tableaux de bord, alertes) | `docs/architecture.md`, `.github/workflows/`, `security/`, `observability/` | — | ✅ |
+| Livrable 7 : documentation | Ce rapport, `architecture.md`, `configurations.md`, `resultats.md`, `scenarios-demo.md`, `guide-soutenance.md`, `README.md`, versions Word et PDF | 78, 79 | ✅ |
+| Livrable 8 : présentation pratique | Démonstration guidée et répétée (15 min), plan B, remise à zéro ; le support de diapositives est hors dépôt | — | 🟡 |
+
+## 7. Limites et risques acceptés
+
+### 7.1 Risques acceptés (décisions tracées)
+
+Chaque risque accepté est une décision écrite, avec sa justification et, pour les vulnérabilités, une date d'échéance au-delà de laquelle la gate bloque de nouveau.
+
+| Risque | Pourquoi il est accepté | Mesures compensatoires | Échéance / suite |
+|---|---|---|---|
+| 1 CVE Critical libxml2 sans correctif (déni de service par XML malveillant) | Aucun correctif publié ; atteignable (analyse du HTML des e-mails) | Image sans root, sans capacités, mémoire limitée ; bloquera dès qu'un correctif sortira | **2027-01-03** (30 jours max pour une Critical) |
+| 92 CVE High sans correctif (libxml2, ImageMagick, expat, curl, util-linux, gnupg, bibliothèques inutilisées) | Pas de correctif ; exposition évaluée composant par composant | Idem ; plan B pour ImageMagick : retirer l'extension `imagick` | **2027-03-04** (90 jours max) |
+| CSP avec `'unsafe-eval'` et `'unsafe-inline'` | Imposé par Roundcube (scripts en ligne, `eval()` des réponses AJAX) ; sans eux, la liste des messages reste vide | Le reste de la CSP (sources limitées à `'self'`, images distantes bloquées), cookies `SameSite=Strict` | **2027-06-02** |
+| cAdvisor avec `/var/run` monté | Il interroge containerd par un socket que le proxy ne relaie pas | Lecture seule ; environnement local de démonstration | Production : agent de nœud de l'orchestrateur |
+| Agent de déploiement autorisé à créer des conteneurs (via un proxy) | Nécessaire à `docker compose up` | Réseau interne, `exec` et `build` interdits, signature cosign obligatoire | Production : orchestrateur avec contrôle d'admission |
+| Compte `exporter-metriques` de DefectDojo capable de modifier des vulnérabilités | La version libre de DefectDojo 3.5 n'a plus de rôle « lecture seule » par produit | L'exporter n'émet que des `GET` ; ni suppression, ni import, ni administration (testé) | Rôle PostgreSQL en lecture seule si nécessaire |
+| Force brute masquée pendant une panne IMAP | Sinon, chaque connexion refusée faute d'IMAP déclenche une fausse alerte | Série toujours visible dans Grafana ; inhibition limitée à 7 min après le dernier échec IMAP | Fenêtre à réviser si le retard de Loki augmente |
+| Jeton GitHub local (`GITHUB_TOKEN` dans `.env`) | Nécessaire à la synchronisation DefectDojo et aux issues d'incident | Jeton à granularité fine, limité au dépôt ; jamais commité | Renouvellement à l'échéance du jeton |
+
+Aucune exception n'est possible pour un secret : un secret publié se révoque (démontré en phases 7 et 11).
+
+### 7.2 Limites connues
+
+| Limite | Conséquence | Piste |
+|---|---|---|
+| GreenMail, serveur de test tout en mémoire | Il est le goulot (rupture vers 80 à 100 VU) et perd ses e-mails à chaque redémarrage | Postfix + Dovecot, stockage sur disque |
+| Le canal e-mail passe par le serveur surveillé | Si GreenMail tombe, les e-mails attendent ; l'issue GitHub ne couvre que les alertes critical | Webhook Discord ou Slack (prévu en option) |
+| Tout tourne sur un seul poste | k6 partage la machine avec la pile ; pas de haute disponibilité ; l'hôte Windows atteint 86 % de RAM pendant un k6 avec les 4 piles | Machines séparées ; orchestrateur |
+| Une seule campagne de stress de chaque côté | Variance non mesurée ; les trois corrections ont été appliquées ensemble | Répéter les campagnes, isoler chaque correction |
+| DAST d'environ 15 minutes, sans exploration AJAX | Les actions découvertes seulement par JavaScript ne sont pas attaquées | Full scan hebdomadaire ; exploration AJAX quand ZAP le permettra sans blocage |
+| SLO 99 % sur 30 jours encore jeune | Le SLI ne couvre que quelques jours, pannes de démonstration comprises | Valeur significative après un mois de fonctionnement |
+| Sortie k6 `experimental-prometheus-rw` dépréciée | Retrait prévu dans k6 v3 | Passer par la sortie OpenTelemetry de k6 et le collecteur existant |
+| SAST sur le code amont de Roundcube informatif seulement | Les failles connues de Roundcube relèvent du SCA et de la veille de version | Suivre les versions de Roundcube (Renovate ou Dependabot) |
+
+## 8. Conclusion et perspectives
+
+### 8.1 Bilan
+
+La plateforme répond à la problématique par une seule chaîne :
+
+- **décider** : une politique versionnée, appliquée au même endroit à tous les outils (statique et dynamique), avec des exceptions nominatives et datées qui redeviennent bloquantes d'elles-mêmes ;
+- **contraindre** : trois checks obligatoires sur `main`, administrateurs compris ; l'image déployée est celle qui a été analysée et attaquée, signée par le workflow de `main`, et refusée si les sondes échouent ;
+- **voir** : métriques, logs et traces corrélés ; des sondes qui vérifient le contenu et non le seul code HTTP ; un parcours utilisateur réel chaque minute ;
+- **relier** : une vulnérabilité critique et une panne du webmail suivent le même chemin (Prometheus → Alertmanager → e-mail, issue GitHub, runbook).
+
+Le résultat le plus parlant est la boucle complète : l'observabilité a **désigné** les causes de l'effondrement sous charge (GreenMail, Apache au-dessus de PostgreSQL), les corrections ont été **vérifiées** par le même test (+85 % de capacité utile, 0 refus de connexion), et le test a aussi révélé trois angles morts de l'alerting, corrigés et couverts par des tests.
+
+### 8.2 Ce que le projet m'a appris
+
+- **Un outil qui ne trouve rien n'est pas un outil qui a fonctionné** : la gate bloque si un rapport manque (*fail-closed*), le DAST échoue si la session est perdue.
+- **Un HTTP 200 ne prouve rien** : Roundcube renvoie ses pages d'erreur en 200 ; seuls des contrôles de contenu et un parcours réel le voient.
+- **Bloquer ce que l'équipe peut corriger** : une pipeline rouge en permanence finit ignorée ; une exception datée garde le risque visible.
+- **Tester la supervision comme du code** : les règles d'alerte, le routage et les scripts de décision ont leurs tests, car un défaut y rend la plateforme aveugle sans bruit.
+- **La règle s'applique aussi à son auteur** : Gitleaks a bloqué une version de ce rapport qui recopiait le secret factice de la démonstration (PR #4).
+
+### 8.3 Perspectives
+
+| Horizon | Amélioration |
+|---|---|
+| Court terme | Webhook Discord/Slack comme second canal pour toutes les sévérités ; full scan ZAP hebdomadaire ; Renovate pour les versions d'images et de Roundcube |
+| Moyen terme | Postfix + Dovecot à la place de GreenMail ; PgBouncer devant PostgreSQL ; génération d'un SBOM (CycloneDX) attaché à l'image et signé |
+| Production | Kubernetes + Argo CD, avec un contrôle d'admission qui vérifie les signatures cosign ; secrets dans un coffre (Vault) ; TLS de bout en bout sur Traefik ; Alertmanager et Prometheus redondés |
+
+<!-- saut-de-page -->
+
+## Annexe A — Index des captures
+
+<!-- index-captures -->
+| N° | Fichier | Montrée dans |
+|---:|---|---|
+| 1 | [`01-prometheus-targets.png`](captures/01-prometheus-targets.png) | [4.3 Phase 3 — Observabilité](#43-phase-3--observabilité) |
+| 2 | [`02-grafana-loki-logs-acces.png`](captures/02-grafana-loki-logs-acces.png) | [4.3 Phase 3 — Observabilité](#43-phase-3--observabilité) |
+| 3 | [`03-grafana-tempo-trace.png`](captures/03-grafana-tempo-trace.png) | [4.3 Phase 3 — Observabilité](#43-phase-3--observabilité) |
+| 4 | [`04-grafana-service-graph.png`](captures/04-grafana-service-graph.png) | [4.3 Phase 3 — Observabilité](#43-phase-3--observabilité) |
+| 5 | [`05-dashboard-infrastructure.png`](captures/05-dashboard-infrastructure.png) | [4.4 Phase 4 — Tableaux de bord](#44-phase-4--tableaux-de-bord) |
+| 6 | [`06-dashboard-application.png`](captures/06-dashboard-application.png) | [4.4 Phase 4 — Tableaux de bord](#44-phase-4--tableaux-de-bord) |
+| 7 | [`07-dashboard-securite.png`](captures/07-dashboard-securite.png) | [4.4 Phase 4 — Tableaux de bord](#44-phase-4--tableaux-de-bord) |
+| 8 | [`08-prometheus-alertes.png`](captures/08-prometheus-alertes.png) | [4.5 Phase 5 — Alerting](#45-phase-5--alerting) |
+| 9 | [`09-alertmanager.png`](captures/09-alertmanager.png) | [4.5 Phase 5 — Alerting](#45-phase-5--alerting) |
+| 10 | [`10-dashboard-securite-alertes.png`](captures/10-dashboard-securite-alertes.png) | [4.5 Phase 5 — Alerting](#45-phase-5--alerting) |
+| 11 | [`11-mail-alerte.png`](captures/11-mail-alerte.png) | [4.5 Phase 5 — Alerting](#45-phase-5--alerting) |
+| 12 | [`12-mail-resolution.png`](captures/12-mail-resolution.png) | [4.5 Phase 5 — Alerting](#45-phase-5--alerting) |
+| 13 | [`13-github-actions-main.png`](captures/13-github-actions-main.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 14 | [`14-github-job-summary.png`](captures/14-github-job-summary.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 15 | [`15-github-artefacts.png`](captures/15-github-artefacts.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 16 | [`16-github-run-bloque.png`](captures/16-github-run-bloque.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 17 | [`17-github-pr-bloquee-checks.png`](captures/17-github-pr-bloquee-checks.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 18 | [`18-github-pr-secret-detecte.png`](captures/18-github-pr-secret-detecte.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 19 | [`19-github-job-summary-bloque.png`](captures/19-github-job-summary-bloque.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 20 | [`20-github-security-code-scanning.png`](captures/20-github-security-code-scanning.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 21 | [`21-github-pr-fusion-bloquee.png`](captures/21-github-pr-fusion-bloquee.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) ; [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 22 | [`22-github-protection-main.png`](captures/22-github-protection-main.png) | [4.7 Phase 7 — Politique de blocage et gestion des risques](#47-phase-7--politique-de-blocage-et-gestion-des-risques) |
+| 23 | [`23-zap-rapport-avant-corrections.png`](captures/23-zap-rapport-avant-corrections.png) | [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap) |
+| 24 | [`24-grafana-loki-attaque-zap.png`](captures/24-grafana-loki-attaque-zap.png) | [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap) |
+| 25 | [`25-dashboard-securite-attaque-zap.png`](captures/25-dashboard-securite-attaque-zap.png) | [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap) |
+| 26 | [`26-dashboard-application-attaque-zap.png`](captures/26-dashboard-application-attaque-zap.png) | [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap) |
+| 27 | [`27-github-dast-execution.png`](captures/27-github-dast-execution.png) | [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap) |
+| 28 | [`28-github-dast-job-summary.png`](captures/28-github-dast-job-summary.png) | [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap) |
+| 29 | [`29-zap-rapport-apres-corrections.png`](captures/29-zap-rapport-apres-corrections.png) | [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap) |
+| 30 | [`30-github-security-zap.png`](captures/30-github-security-zap.png) | [4.8 Phase 8 — Analyse dynamique (DAST) avec OWASP ZAP](#48-phase-8--analyse-dynamique-dast-avec-owasp-zap) |
+| 31 | [`31-defectdojo-produit.png`](captures/31-defectdojo-produit.png) | [4.9 Phase 9 — DefectDojo : relier la sécurité à l'observabilité](#49-phase-9--defectdojo--relier-la-sécurité-à-lobservabilité) |
+| 32 | [`32-defectdojo-findings.png`](captures/32-defectdojo-findings.png) | [4.9 Phase 9 — DefectDojo : relier la sécurité à l'observabilité](#49-phase-9--defectdojo--relier-la-sécurité-à-lobservabilité) |
+| 33 | [`33-dashboard-securite-defectdojo.png`](captures/33-dashboard-securite-defectdojo.png) | [4.9 Phase 9 — DefectDojo : relier la sécurité à l'observabilité](#49-phase-9--defectdojo--relier-la-sécurité-à-lobservabilité) |
+| 34 | [`34-mail-vulnerabilite-critique.png`](captures/34-mail-vulnerabilite-critique.png) | [4.9 Phase 9 — DefectDojo : relier la sécurité à l'observabilité](#49-phase-9--defectdojo--relier-la-sécurité-à-lobservabilité) |
+| 35 | [`35-dashboard-securite-apres-correction.png`](captures/35-dashboard-securite-apres-correction.png) | [4.9 Phase 9 — DefectDojo : relier la sécurité à l'observabilité](#49-phase-9--defectdojo--relier-la-sécurité-à-lobservabilité) |
+| 36 | [`36-mail-vulnerabilite-resolue.png`](captures/36-mail-vulnerabilite-resolue.png) | [4.9 Phase 9 — DefectDojo : relier la sécurité à l'observabilité](#49-phase-9--defectdojo--relier-la-sécurité-à-lobservabilité) |
+| 37 | [`37-k6-terminal-charge.png`](captures/37-k6-terminal-charge.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 38 | [`38-k6-terminal-stress.png`](captures/38-k6-terminal-stress.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 39 | [`39-dashboard-k6-stress.png`](captures/39-dashboard-k6-stress.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 40 | [`40-dashboard-application-stress.png`](captures/40-dashboard-application-stress.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 41 | [`41-dashboard-infrastructure-stress.png`](captures/41-dashboard-infrastructure-stress.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 42 | [`42-dashboard-k6-pic.png`](captures/42-dashboard-k6-pic.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 43 | [`43-prometheus-alerte-serveur-mail.png`](captures/43-prometheus-alerte-serveur-mail.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 44 | [`44-dashboard-infrastructure-serveur-mail.png`](captures/44-dashboard-infrastructure-serveur-mail.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 45 | [`45-mail-alerte-latence-pic.png`](captures/45-mail-alerte-latence-pic.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 46 | [`46-k6-avant-apres-charge-reponse.png`](captures/46-k6-avant-apres-charge-reponse.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 47 | [`47-k6-avant-apres-plateforme.png`](captures/47-k6-avant-apres-plateforme.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 48 | [`48-dashboard-application-page-erreur.png`](captures/48-dashboard-application-page-erreur.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 49 | [`49-mail-alerte-page-erreur.png`](captures/49-mail-alerte-page-erreur.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 50 | [`50-k6-terminal-stress-apres.png`](captures/50-k6-terminal-stress-apres.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 51 | [`51-prometheus-alertes-effondrement.png`](captures/51-prometheus-alertes-effondrement.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 52 | [`52-alertmanager-force-brute-inhibee.png`](captures/52-alertmanager-force-brute-inhibee.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 53 | [`53-dashboard-application-stresscourt.png`](captures/53-dashboard-application-stresscourt.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 54 | [`54-k6-jvm-greenmail.png`](captures/54-k6-jvm-greenmail.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 55 | [`55-mails-alertes-stresscourt.png`](captures/55-mails-alertes-stresscourt.png) | [4.10 Phase 10 — Tests de charge (k6)](#410-phase-10--tests-de-charge-k6) |
+| 56 | [`56-github-publication.png`](captures/56-github-publication.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 57 | [`57-ghcr-paquet.png`](captures/57-ghcr-paquet.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 58 | [`58-dashboard-application-livraison.png`](captures/58-dashboard-application-livraison.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 59 | [`59-dashboard-application-disponibilite-annotations.png`](captures/59-dashboard-application-disponibilite-annotations.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 60 | [`60-dashboard-experience-utilisateur.png`](captures/60-dashboard-experience-utilisateur.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 61 | [`61-dashboard-application-anomalies.png`](captures/61-dashboard-application-anomalies.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 62 | [`62-dashboard-infrastructure-prevision.png`](captures/62-dashboard-infrastructure-prevision.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 63 | [`63-mail-alerte-runbook.png`](captures/63-mail-alerte-runbook.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 64 | [`64-github-issue-incident.png`](captures/64-github-issue-incident.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 65 | [`65-github-issues-incidents.png`](captures/65-github-issues-incidents.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 66 | [`66-github-job-tests.png`](captures/66-github-job-tests.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 67 | [`67-github-protection-main.png`](captures/67-github-protection-main.png) | [4.11 Phase 10 bis — Conformité au cahier des charges](#411-phase-10-bis--conformité-au-cahier-des-charges) |
+| 68 | [`68-github-pr-demo-checks.png`](captures/68-github-pr-demo-checks.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 69 | [`69-github-pr-demo-code-scanning.png`](captures/69-github-pr-demo-code-scanning.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 70 | [`70-github-pr-correction.png`](captures/70-github-pr-correction.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 71 | [`71-github-chaine-main.png`](captures/71-github-chaine-main.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 72 | [`72-defectdojo-demo-sqli-cle.png`](captures/72-defectdojo-demo-sqli-cle.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 73 | [`73-dashboard-securite-demo.png`](captures/73-dashboard-securite-demo.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 74 | [`74-mail-vulnerabilite-demo.png`](captures/74-mail-vulnerabilite-demo.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 75 | [`75-dashboard-k6-demo.png`](captures/75-dashboard-k6-demo.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 76 | [`76-dashboard-infrastructure-demo.png`](captures/76-dashboard-infrastructure-demo.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 77 | [`77-dashboard-application-demo.png`](captures/77-dashboard-application-demo.png) | [4.12 Phase 11 — Scénario de démonstration de bout en bout](#412-phase-11--scénario-de-démonstration-de-bout-en-bout) |
+| 78 | [`78-rapport-pdf.png`](captures/78-rapport-pdf.png) | [4.13 Phase 12 — Documentation finale](#413-phase-12--documentation-finale) |
+| 79 | [`79-rapport-docx-word.png`](captures/79-rapport-docx-word.png) | [4.13 Phase 12 — Documentation finale](#413-phase-12--documentation-finale) |
+<!-- /index-captures -->

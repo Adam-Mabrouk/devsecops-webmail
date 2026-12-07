@@ -1,6 +1,7 @@
-# Dépendances de scripts/captures.py
+# Dépendances de scripts/captures.py, scripts/captures_github.py et scripts/generer_rapport.py
 # Installation :
 #   python -m venv .venv
 #   .venv\Scripts\python -m pip install -r scripts/requirements-captures.txt
 #   .venv\Scripts\python -m playwright install chromium
 playwright==1.65.3
+pymupdf==2.2               # phase 12 : contrôle et captures des pages de rapport.pdf

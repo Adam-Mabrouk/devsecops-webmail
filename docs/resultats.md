@@ -186,7 +186,7 @@ Exécution #1 de `security.yml` (push sur `phase-6-pipeline-securite`, commit `4
 | Gate, rapport Trivy fs supprimé (test local) | **Bloquée** : rapport manquant |
 | Envoi SARIF vers l'onglet Security | Refusé (dépôt privé sans GitHub Advanced Security), étape non bloquante |
 
-Analyse détaillée des vulnérabilités et captures 13 à 15 : voir [rapport.md](rapport.md#phase-6--pipeline-de-sécurité).
+Analyse détaillée des vulnérabilités et captures 13 à 15 : voir [rapport.md](rapport.md#46-phase-6--pipeline-de-sécurité).
 
 ### Captures
 
@@ -208,7 +208,7 @@ Remplacées en phase 7 par de vraies captures des pages publiques : voir plus ba
 | PR #3 (secret factice) | Gate en échec (1 Critical Gitleaks), `mergeStateStatus: BLOCKED`, fermée, branche supprimée |
 | PR #4 (documentation) | Bloquée par Gitleaks : valeur du secret factice recopiée dans le rapport ; fermée, remplacée par la PR #5 |
 
-Captures 13 à 19 et liste des captures à prendre avec un compte connecté : voir [rapport.md](rapport.md#phase-7--politique-de-blocage-et-gestion-des-risques).
+Captures 13 à 19 et liste des captures à prendre avec un compte connecté : voir [rapport.md](rapport.md#47-phase-7--politique-de-blocage-et-gestion-des-risques).
 
 ### Captures
 
@@ -348,7 +348,7 @@ Point de rupture : **entre 40 VU** (36 req/s, p95 = 390 ms) **et 60 VU** (15,6 r
 
 ## Phase 10 (suite) — Optimisation guidée par l'observabilité
 
-Même profil `stress` (paliers de 2 min de 20 à 200 VU), même état de départ (boîte réinitialisée, 1 e-mail). Sorties brutes de `scripts/test_charge.py` (`load-tests/k6/results/<testid>-analyse.md`). Analyse : `docs/rapport.md`, phase 10, section 8.
+Même profil `stress` (paliers de 2 min de 20 à 200 VU), même état de départ (boîte réinitialisée, 1 e-mail). Sorties brutes de `scripts/test_charge.py` (`load-tests/k6/results/<testid>-analyse.md`). Analyse : `docs/rapport.md`, § 4.10.10.
 
 ### Avant les corrections (`python scripts/test_charge.py --analyser stress-20261206-113459`)
 
@@ -445,7 +445,7 @@ Journal de l'allègement de la boîte : 110, 452, 703 puis 930 e-mails supprimé
 
 ## Phase 10 (suite) — Correction des angles morts de l'alerting
 
-Profil `stresscourt` (40, 80, 100 VU, puis 130 VU pendant 5 min), `python scripts/test_charge.py stresscourt --vider-paliers`. Analyse et chronologie des alertes : `docs/rapport.md`, phase 10, section 9. Tests : `promtool test rules` (vert), `python scripts/verifier_inhibition.py` (OK).
+Profil `stresscourt` (40, 80, 100 VU, puis 130 VU pendant 5 min), `python scripts/test_charge.py stresscourt --vider-paliers`. Analyse et chronologie des alertes : `docs/rapport.md`, § 4.10.11. Tests : `promtool test rules` (vert), `python scripts/verifier_inhibition.py` (OK).
 
 ### Premier essai (inhibition sur 5 min : force brute envoyée à 00:46:19, en fin d'incident)
 
@@ -650,3 +650,21 @@ Répétition en mode rapide (`scripts/demo_soutenance.py --simuler`) : **15 min 
 ![Infrastructure](captures/76-dashboard-infrastructure-demo.png)
 
 ![Application](captures/77-dashboard-application-demo.png)
+
+## Phase 12 — Documentation finale (7 décembre 2026)
+
+`python scripts/generer_rapport.py --captures` :
+
+| Contrôle | Résultat |
+|---|---|
+| Images citées dans `rapport.md` et présentes dans `docs/captures/` | 79 / 79 |
+| Captures jamais citées, numéros manquants ou en double | 0 |
+| Légendes « Capture N — » cohérentes avec le fichier | 79 / 79 |
+| Numérotation des sections (114 titres) et liens internes (`#ancre`, y compris depuis `resultats.md`) | 0 erreur |
+| `docs/rapport.docx` : images intégrées | 85 (79 captures + 6 schémas Mermaid) |
+| `docs/rapport.pdf` : images intégrées | 85, A4 |
+| Ouverture du `.docx` dans Microsoft Word (export PDF par Word) | captures affichées (capture 79) |
+
+![Page du rapport PDF](captures/78-rapport-pdf.png)
+
+![Rapport Word ouvert dans Word](captures/79-rapport-docx-word.png)
