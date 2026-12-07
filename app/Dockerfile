@@ -57,15 +57,6 @@ RUN set -eux; \
 # par le script de démarrage de l'image officielle.
 COPY config/custom.inc.php /var/roundcube/config/custom.inc.php
 
-# Plugin de démonstration de la phase 11 (recherche rapide dans le carnet d'adresses)
-# et son activation (incluse après ROUNDCUBEMAIL_PLUGINS par le script de démarrage).
-# Copié dans l'arbre source que le script de démarrage recopie dans /var/www/html :
-# un dossier créé directement dans /var/www/html (propriété de root) ferait échouer
-# cette copie, faite en www-data (constaté : erreur 500, plugins archive et
-# zipdownload introuvables).
-COPY plugins/annuaire_demo/ /usr/src/roundcubemail/plugins/annuaire_demo/
-COPY config/annuaire_demo.inc.php /var/roundcube/config/annuaire_demo.inc.php
-
 # www-data (UID/GID numériques : vérifiables par Kubernetes « runAsNonRoot »)
 USER 33:33
 EXPOSE 8080
