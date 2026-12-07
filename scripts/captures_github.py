@@ -9,17 +9,21 @@ capturées telles qu'un visiteur NON CONNECTÉ les voit (vraies captures du site
   17-github-pr-bloquee-checks.png   Onglet Checks de la PR de démonstration
   18-github-pr-secret-detecte.png   PR de démonstration : secret signalé par code scanning
 
-GitHub ne montre le Job Summary qu'aux utilisateurs connectés. Pour ces deux vues, le
-script reconstitue la page à partir du résumé RÉEL produit par la gate (artefact
-« security-gate »), rendu par l'API Markdown de GitHub, avec la mention
-« reconstitution locale » en pied de page :
-
-  14-github-job-summary.png         Job Summary de l'exécution sur main
-  19-github-job-summary-bloque.png  Job Summary de l'exécution bloquée
-
-Phase 8 (option --dast <id d'exécution de deploy-dast.yml>), seules captures prises :
+Phase 8 (option --dast <id d'exécution de deploy-dast.yml>), seule capture prise :
   27-github-dast-execution.png      Exécution « Déploiement et DAST » : jobs, annotations, artefacts
-  28-github-dast-job-summary.png    Job Summary de la gate DAST (reconstitution, artefact security-gate-dast)
+
+Pages réservées aux utilisateurs connectés (option --connecte) : Chromium s'ouvre en mode
+visible sur https://github.com/login et attend que l'utilisateur se connecte lui-même
+(double authentification comprise ; le script ne demande ni ne lit aucun mot de passe).
+La session est enregistrée HORS du dépôt (--session, défaut %USERPROFILE%\.github-session-captures.json)
+pour les exécutions suivantes, puis supprimée avec --effacer-session. Aucune page n'est
+modifiée : le script ne fait que naviguer et capturer.
+
+  14-github-job-summary.png         Job Summary réel de l'exécution sur main (--run-main)
+  19-github-job-summary-bloque.png  Job Summary réel de l'exécution bloquée (--run-bloque)
+  22-github-protection-main.png     Settings > Branches > règle de main (page d'édition, rien n'est enregistré)
+  28-github-dast-job-summary.png    Job Summary réel de la gate DAST (--dast)
+  30-github-security-zap.png        Security > Code scanning, filtre sur l'outil ZAP (« ZAP Medium Issue »)
 
 Phase 10 bis (option --phase10bis), vraies pages publiques :
   56-github-publication.png         Exécution « Publication de l'image » (workflow_run après la DAST)
@@ -33,6 +37,7 @@ Phase 10 bis (option --phase10bis), vraies pages publiques :
 Utilisation (depuis la racine du dépôt, venv des captures, gh authentifié) :
   .venv\Scripts\python scripts/captures_github.py --run-main <id> --run-bloque <id> --pr <numéro>
   (sans option : dernière exécution push de main, dernière exécution en échec, PR liée)
+  .venv\Scripts\python scripts/captures_github.py --connecte --run-main <id> --run-bloque <id> --dast <id> --effacer-session
 """
 
 from __future__ import annotations
@@ -42,18 +47,15 @@ import html
 import json
 import subprocess
 import sys
-import tempfile
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from playwright.sync_api import sync_playwright
 
 RACINE = Path(__file__).resolve().parent.parent
 SORTIE = RACINE / "docs" / "captures"
 LARGEUR = 1600
-
-ICONE = {"success": ("✔", "#1a7f37"), "failure": ("✖", "#cf222e"), "cancelled": ("⊘", "#6e7781"),
-         "skipped": ("⊘", "#6e7781"), None: ("●", "#bf8700"), "neutral": ("●", "#6e7781")}
 
 CSS = """
 * { box-sizing: border-box; }
@@ -111,60 +113,6 @@ def depot() -> str:
     return gh_json("repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
 
 
-def duree(debut: str | None, fin: str | None) -> str:
-    if not debut or not fin:
-        return "—"
-    s = int((datetime.fromisoformat(fin.replace("Z", "+00:00")) -
-             datetime.fromisoformat(debut.replace("Z", "+00:00"))).total_seconds())
-    return f"{s // 60} min {s % 60:02d} s" if s >= 60 else f"{s} s"
-
-
-def taille(octets: int) -> str:
-    return f"{octets / 1024 / 1024:.1f} Mo" if octets >= 1024 * 1024 else f"{octets / 1024:.1f} Ko"
-
-
-def page(contenu: str, run: dict) -> str:
-    pied = (f"Reconstitution locale : GitHub n'affiche le Job Summary qu'aux utilisateurs connectés. "
-            f"Contenu réel : résumé produit par la gate (artefact security-gate), rendu par l'API Markdown "
-            f"de GitHub — {html.escape(run['repository']['full_name'])}, exécution {run['id']} (#{run['run_number']}).")
-    return (f"<!DOCTYPE html><html lang='fr'><head><meta charset='utf-8'><style>{CSS}</style></head>"
-            f"<body><div class='page'>{contenu}</div><div class='pied'>{pied}</div></body></html>")
-
-
-def entete(run: dict, jobs: list, artefacts: list) -> str:
-    ic, couleur = ICONE.get(run["conclusion"], ICONE[None])
-    evenement = {"push": "Push", "pull_request": "Pull request", "workflow_dispatch": "Manuel"}.get(run["event"], run["event"])
-    return f"""
-    <div class='entete'>
-      <h1><span class='ic' style='color:{couleur}'>{ic}</span>{html.escape(run['display_title'])}
-          <span style='color:#59636e;font-weight:400'>· {html.escape(run['name'])} #{run['run_number']}</span></h1>
-      <div class='meta'>Déclenché par <b>{evenement}</b> sur la branche <b>{html.escape(run['head_branch'])}</b>,
-          commit <code>{run['head_sha'][:7]}</code></div>
-      <div class='chiffres'>
-        <div><span>Statut</span><strong style='color:{couleur}'>{run['conclusion'] or run['status']}</strong></div>
-        <div><span>Durée totale</span><strong>{duree(run['run_started_at'], run['updated_at'])}</strong></div>
-        <div><span>Jobs</span><strong>{len(jobs)}</strong></div>
-        <div><span>Artefacts</span><strong>{len(artefacts)}</strong></div>
-      </div>
-    </div>"""
-
-
-def vue_resume(repo: str, run: dict, jobs: list, artefacts: list, artefact: str = "security-gate") -> str:
-    with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run(["gh", "run", "download", str(run["id"]), "-n", artefact, "-D", tmp, "-R", repo],
-                       check=True, capture_output=True)
-        markdown = (Path(tmp) / "resume.md").read_text(encoding="utf-8")
-    rendu = subprocess.run(["gh", "api", "markdown", "-f", f"text={markdown}", "-f", "mode=gfm", "-f", f"context={repo}"],
-                           capture_output=True, text=True, encoding="utf-8", check=True).stdout
-    gate = next(j for j in jobs if j["name"].startswith("Security gate"))
-    contenu = (entete(run, jobs, artefacts) +
-               f"<div class='boite'><h2>Summary — {html.escape(gate['name'])}</h2></div>"
-               f"<div class='markdown'>{rendu}</div>")
-    # Sections repliables laissées fermées, comme dans l'interface GitHub.
-    return page(contenu, run)
-
-
-
 def capturer_pages(repo: str, run_main: dict, run_bloque: dict | None, pr: int | None) -> None:
     base = f"https://github.com/{repo}"
     with sync_playwright() as pw:
@@ -199,19 +147,6 @@ def capturer_pages(repo: str, run_main: dict, run_bloque: dict | None, pr: int |
             ouvrir(f"{base}/pull/{pr}")
             capture("18-github-pr-secret-detecte.png", full_page=True)
         navigateur.close()
-
-
-def capturer_resume(repo: str, run: dict, nom: str, artefact: str = "security-gate") -> None:
-    jobs = gh_json("api", f"repos/{repo}/actions/runs/{run['id']}/jobs")["jobs"]
-    artefacts = gh_json("api", f"repos/{repo}/actions/runs/{run['id']}/artifacts")["artifacts"]
-    document = vue_resume(repo, run, jobs, artefacts, artefact)
-    with sync_playwright() as pw:
-        navigateur = pw.chromium.launch()
-        onglet = navigateur.new_page(viewport={"width": LARGEUR, "height": 900})
-        onglet.set_content(document, wait_until="load")
-        onglet.screenshot(path=str(SORTIE / nom), full_page=True)
-        navigateur.close()
-    print("capture (reconstitution) :", SORTIE / nom)
 
 
 def capturer_phase10bis(repo: str, run_publication: str, issue: int, run_tests: str | None) -> None:
@@ -271,6 +206,75 @@ def capturer_protection(repo: str) -> None:
     print("capture (reconstitution) :", SORTIE / "67-github-protection-main.png")
 
 
+# ------------------------------------------------------------------ pages réservées (connecté)
+SESSION_DEFAUT = Path.home() / ".github-session-captures.json"
+OUTIL_ZAP = "ZAP Medium Issue"   # nom de l'outil écrit par le rapport SARIF de ZAP
+
+
+def attendre(onglet, condition, message: str, minutes: int) -> None:
+    """Attend (sans rien cliquer) qu'une condition sur la page devienne vraie."""
+    print(message, flush=True)
+    for _ in range(minutes * 30):
+        if condition():
+            return
+        onglet.wait_for_timeout(2000)
+    sys.exit(f"Délai dépassé ({minutes} min) : {message}")
+
+
+def connecte(contexte) -> bool:
+    return any(c["name"] == "logged_in" and c["value"] == "yes" for c in contexte.cookies("https://github.com"))
+
+
+def capturer_connecte(repo: str, session: Path, runs: dict[str, str | None]) -> None:
+    base = f"https://github.com/{repo}"
+    regle = gh_json("api", "graphql", "-f", "query={repository(owner:\"%s\",name:\"%s\")"
+                    "{branchProtectionRules(first:10){nodes{databaseId pattern}}}}" % tuple(repo.split("/")))
+    id_regle = next(n["databaseId"] for n in regle["data"]["repository"]["branchProtectionRules"]["nodes"]
+                    if n["pattern"] == "main")
+    filtre = f'is:open branch:main tool:"{OUTIL_ZAP}"'
+    pages = [(f"{base}/security/code-scanning?query={quote(filtre)}", "30-github-security-zap.png", None),
+             (f"{base}/settings/branch_protection_rules/{id_regle}", "22-github-protection-main.png", None)]
+    for cle, nom in (("main", "14-github-job-summary.png"), ("bloque", "19-github-job-summary-bloque.png"),
+                     ("dast", "28-github-dast-job-summary.png")):
+        if runs.get(cle):
+            pages.append((f"{base}/actions/runs/{runs[cle]}", nom, "summary"))
+
+    with sync_playwright() as pw:
+        navigateur = pw.chromium.launch(headless=False)
+        contexte = navigateur.new_context(viewport={"width": LARGEUR, "height": 900}, locale="fr-FR",
+                                          storage_state=str(session) if session.exists() else None)
+        onglet = contexte.new_page()
+        if not connecte(contexte):
+            onglet.goto("https://github.com/login")
+            attendre(onglet, lambda: connecte(contexte),
+                     "Connectez-vous à GitHub dans la fenêtre Chromium (double authentification comprise)…", 15)
+            onglet.wait_for_timeout(2000)
+        contexte.storage_state(path=str(session))
+        print(f"Session enregistrée hors du dépôt : {session}")
+
+        for url, nom, type_ in pages:
+            # Pas de « networkidle » : une page GitHub connectée garde des connexions en direct ouvertes.
+            onglet.goto(url, wait_until="load", timeout=60000)
+            onglet.wait_for_timeout(3000)
+            # Page « Confirm access » (mode sudo de GitHub) : l'utilisateur la valide lui-même.
+            attendre(onglet, lambda: "/sessions/sudo" not in onglet.url and not onglet.get_by_text(
+                     "Confirm access", exact=False).count(),
+                     "Si GitHub demande « Confirm access », confirmez dans la fenêtre…", 10)
+            if "/login" in onglet.url:
+                sys.exit(f"Session expirée : relancer pour se reconnecter ({url})")
+            if type_ == "summary":
+                # Le Job Summary est chargé à la demande sous le graphe des jobs : défiler jusqu'en bas.
+                for _ in range(6):
+                    onglet.mouse.wheel(0, 4000)
+                    onglet.wait_for_timeout(800)
+                onglet.wait_for_timeout(3000)
+            onglet.wait_for_timeout(2000)
+            onglet.screenshot(path=str(SORTIE / nom), full_page=True)
+            print("capture (connecté) :", SORTIE / nom)
+        contexte.storage_state(path=str(session))
+        navigateur.close()
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--run-main", help="exécution de security.yml sur main (défaut : dernier push)")
@@ -281,8 +285,23 @@ def main() -> int:
                    help="exécution de publication.yml : captures 56, 57, 64, 65 (et 66 avec --run-tests)")
     p.add_argument("--issue", type=int, help="issue d'incident à capturer (avec --phase10bis)")
     p.add_argument("--run-tests", help="exécution de security.yml avec le job Tests (capture 66)")
+    p.add_argument("--connecte", action="store_true",
+                   help="pages réservées aux utilisateurs connectés : 30, 22, et 14/19/28 avec --run-main/--run-bloque/--dast")
+    p.add_argument("--session", type=Path, default=SESSION_DEFAUT, help="fichier de session (hors du dépôt)")
+    p.add_argument("--effacer-session", action="store_true", help="supprime le fichier de session à la fin")
     a = p.parse_args()
     repo = depot()
+    if a.connecte:
+        if RACINE in a.session.resolve().parents:
+            sys.exit("Le fichier de session doit être HORS du dépôt")
+        SORTIE.mkdir(parents=True, exist_ok=True)
+        try:
+            capturer_connecte(repo, a.session, {"main": a.run_main, "bloque": a.run_bloque, "dast": a.dast})
+        finally:
+            if a.effacer_session and a.session.exists():
+                a.session.unlink()
+                print("Session supprimée :", a.session)
+        return 0
     if a.phase10bis:
         SORTIE.mkdir(parents=True, exist_ok=True)
         capturer_phase10bis(repo, a.phase10bis, a.issue, a.run_tests)
@@ -302,7 +321,6 @@ def main() -> int:
             onglet.screenshot(path=str(SORTIE / "27-github-dast-execution.png"), full_page=True)
             navigateur.close()
         print("capture :", SORTIE / "27-github-dast-execution.png")
-        capturer_resume(repo, run_dast, "28-github-dast-job-summary.png", "security-gate-dast")
         return 0
 
     def run(identifiant):
@@ -317,9 +335,6 @@ def main() -> int:
 
     SORTIE.mkdir(parents=True, exist_ok=True)
     capturer_pages(repo, run_main, run_bloque, pr)
-    capturer_resume(repo, run_main, "14-github-job-summary.png")
-    if run_bloque:
-        capturer_resume(repo, run_bloque, "19-github-job-summary-bloque.png")
     return 0
 
 
