@@ -609,3 +609,44 @@ Job « Tests » sur la PR #19 : 2 min 19 s. Protection de `main` : checks obliga
 ![Job Tests](captures/66-github-job-tests.png)
 
 ![Protection de main](captures/67-github-protection-main.png)
+
+## Phase 11 — Scénario de démonstration de bout en bout (7 décembre 2026)
+
+Répétition en mode rapide (`scripts/demo_soutenance.py --simuler`) : **15 min 01 s**, détail par étape dans `docs/chrono-repetition-20261207.md`.
+
+| Mesure | Valeur |
+|---|---|
+| Préparation (`--preparer`) | 5 min 04 s, dont 2 min 41 s de pipeline « Sécurité » sur la PR #21 |
+| Résultats de la PR #21 | Semgrep `roundcube-sqli-entree-utilisateur` (CVSS 9.0) ligne 43, Gitleaks `generic-api-key` ligne 25 → gate : 2 Critical, échec ; fusion `BLOCKED` |
+| DefectDojo / Prometheus | `security_findings{severity="critical"}` = 1 (gitleaks) + 1 (semgrep) ; alerte `VulnerabiliteCritique` firing, e-mail reçu |
+| PR #22 (correction) | Tous les checks verts en moins de 5 min ; fusionnée (`0f17aaf`) |
+| Chaîne de `main` | Sécurité 2 min 18 s, Déploiement et DAST 4 min 45 s, Publication 1 min 15 s |
+| Agent | Déploiement de `0f17aaf` réussi, sondes 6/6, à 12:08:06 (coupure DNS vers ghcr.io de 11:56 à 12:05) |
+| Retour à la normale | `defectdojo-sync` : Gitleaks et Semgrep « clôturés 1 », Critical 0, alerte résolue |
+| k6 « charge » (20 VU) pendant la démo | 17,7 requêtes/s, p50 233 ms, p95 399 ms, p99 616 ms, 0 % d'erreurs, seuils ✅ |
+| Ressources, 28 conteneurs, au repos | 3,4 Gio (22 % de la VM Docker), CPU 3 % |
+| Ressources pendant le k6 | 3,6 Gio (24 %), CPU max 487 % sur 800 % (61 %) ; hôte Windows 27,4 / 31,8 Gio (86 %) |
+
+### Captures
+
+![Fusion bloquée](captures/21-github-pr-fusion-bloquee.png)
+
+![Checks rouges](captures/68-github-pr-demo-checks.png)
+
+![Code scanning](captures/69-github-pr-demo-code-scanning.png)
+
+![PR de correction](captures/70-github-pr-correction.png)
+
+![Chaîne de main](captures/71-github-chaine-main.png)
+
+![DefectDojo](captures/72-defectdojo-demo-sqli-cle.png)
+
+![Tableau Sécurité](captures/73-dashboard-securite-demo.png)
+
+![E-mail d'alerte](captures/74-mail-vulnerabilite-demo.png)
+
+![k6](captures/75-dashboard-k6-demo.png)
+
+![Infrastructure](captures/76-dashboard-infrastructure-demo.png)
+
+![Application](captures/77-dashboard-application-demo.png)

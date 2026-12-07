@@ -402,7 +402,8 @@ Les pages suivantes ne sont visibles que connecté. Elles ont été prises aprè
 ![Protection de main](captures/22-github-protection-main.png)
 *Capture 22 — Settings → Branches → règle de `main` (page d'édition, état du 7 décembre) : PR obligatoire, checks « Security gate (politique de blocage) » et « Tests » exigés, branche à jour, conversations résolues, aucun contournement (administrateurs compris), ni poussée forcée ni suppression.*
 
-La capture 21 (bloc de fusion d'une PR bloquée) sera prise de la même façon pendant la phase 11.
+![Fusion bloquée](captures/21-github-pr-fusion-bloquee.png)
+*Capture 21 — Prise en phase 11 sur la PR #21 (plugin vulnérable), connecté : « Merging is blocked », check obligatoire « Security gate (politique de blocage) » en échec (*Required*), bouton « Merge pull request » désactivé.*
 
 **Difficultés** :
 
@@ -1280,3 +1281,149 @@ Les tests ont aussitôt trouvé un défaut dans l'agent : les chemins par défau
 | Valeurs d'alertes non déterministes en test : deux groupes de règles sont évalués en parallèle | Enregistrements et alertes qui les lisent dans le même groupe |
 | Projection mémoire illisible (pics à 6 000 %, Roundcube à 931 % une heure après son redémarrage) | Tableau : axe borné à 200 % et projection réservée aux conteneurs démarrés depuis plus d'une heure ; alertes conditionnées à un usage réel (> 60 % de la limite) |
 | Check « Semgrep OSS » rouge sur la PR #19 (`use-defused-xml-parse`) | Résumé JUnit lu sans analyseur XML |
+
+### Phase 11 — Scénario de démonstration de bout en bout
+
+**Objectif.** Combler le seul trou de la matrice de conformité : l'étape 1 du scénario de
+validation (une vulnérabilité dans le **code** du webmail, détectée par SAST) et le parcours
+complet en une seule séquence. Il fallait aussi préparer une démonstration de soutenance tenant
+en 15 minutes, rejouable, avec plan B. Le scénario détaillé est dans
+[scenarios-demo.md](scenarios-demo.md).
+
+#### 1. Check DAST obligatoire
+
+Jusqu'ici, la protection de `main` exigeait « Security gate (politique de blocage) » et
+« Tests ». La gate DAST tournait sur chaque PR sans être exigée : une alerte ZAP High
+n'aurait pas bloqué la fusion. « Security gate DAST (ZAP) » a été ajoutée aux checks
+obligatoires (API `branches/main/protection/required_status_checks/contexts`). La gate DAST
+s'exécute sur l'événement `pull_request`, donc sur le commit de la PR : l'exiger ne bloque pas
+les PR qui ne touchent pas à l'application.
+
+#### 2. Plugin vulnérable `annuaire_demo`
+
+Un vrai plugin Roundcube (`rcube_plugin`, action AJAX `plugin.annuaire_demo-rechercher`) qui
+cherche dans le carnet d'adresses de l'utilisateur connecté. La version vulnérable
+(`demo/phase11/annuaire_demo.vulnerable.php.modele`, marquée `DEMO VULNERABLE`) contient deux
+failles :
+
+- **injection SQL** : `"... AND name LIKE '%" . $terme . "%'"` ;
+- **clé d'API en dur** : `const ANNUAIRE_API_KEY = '…'`, valeur factice aléatoire à chaque
+  démonstration, jamais écrite dans `main`.
+
+L'exploitation a été vérifiée dans un conteneur de test construit depuis la branche. Avec
+`_q=%' OR 1=1 --`, le compte `test@` a lu un contact privé du compte `alertes@` (contact de
+test supprimé ensuite). La version corrigée utilise `limitquery` avec `?` et lit la clé dans
+l'environnement ; elle a été testée de la même façon.
+
+**Difficulté.** La première version copiait le plugin dans `/var/www/html/plugins`. Le dossier,
+créé par root à la construction, empêchait le script de démarrage de l'image (exécuté en
+www-data) de recopier Roundcube dans `/var/www/html`. Résultat : erreur 500, plugins `archive`
+et `zipdownload` introuvables. Le plugin est maintenant copié dans `/usr/src/roundcubemail/plugins`,
+l'arbre que le script recopie. Ce piège aurait été attrapé par les sondes de l'agent (retour
+arrière), mais il a été trouvé avant.
+
+**Pourquoi la correction passe par une nouvelle branche.** Gitleaks analyse l'historique de
+toutes les branches (`fetch-depth: 0`). Un commit correctif sur `demo-vulnerabilite` laisserait
+la clé dans l'historique, et la pipeline resterait rouge (comme celle de toute autre PR tant que
+la branche existe). La correction suit donc la procédure d'un vrai secret publié : révocation,
+fermeture de la PR, suppression de la branche, puis correction sur une branche propre
+(`demo-correction`).
+
+#### 3. Sévérités alignées entre la gate et DefectDojo
+
+À la première préparation, DefectDojo a importé les deux résultats en **High**, alors que la
+gate les comptait **Critical**. L'analyseur Semgrep de DefectDojo convertit « ERROR » en High,
+celui de Gitleaks met tout secret en High. L'alerte `VulnerabiliteCritique` ne serait pas partie,
+et la plateforme aurait affiché deux sévérités différentes pour la même faille.
+`sync_defectdojo.py` aligne maintenant DefectDojo sur `policy.yml` :
+
+- Semgrep : la sévérité suit le score CVSS `security-severity`, avec le même barème que la gate.
+  Le rapport envoyé est réécrit, et les résultats déjà connus sont corrigés après le réimport,
+  qui ne les met pas à jour.
+- Gitleaks : Critical.
+
+Le conteneur `defectdojo-sync` a été reconstruit (1.1.0).
+
+#### 4. `scripts/demo_soutenance.py` et `scripts/remise_a_zero_demo.py`
+
+Le guide déroule 15 étapes. Pour chacune, il exécute l'action, affiche ce qu'il faut montrer
+(URL ouvertes), la phrase à dire au jury, puis attend Entrée, et chronomètre l'étape.
+
+- **Mode rapide** : `--preparer` crée la PR vulnérable et attend la pipeline rouge 1 h avant
+  (5 min 04 s mesurées), puis importe dans DefectDojo. Pendant la soutenance, la correction est
+  poussée en direct. Les ~5 min de sa pipeline servent à montrer DefectDojo, l'alerte e-mail et
+  le test de charge k6, lancé en arrière-plan.
+- **Mode complet** : attend chaque pipeline dans l'ordre du scénario.
+
+`remise_a_zero_demo.py` effectue les opérations suivantes :
+
+- il ferme les PR et supprime les branches de démonstration ;
+- il retire le plugin de `main` par une PR fusionnée quand ses trois checks sont verts ;
+- il réimporte `main` dans DefectDojo et vide la boîte `alertes@` ;
+- il vérifie que tout est UP et relève la RAM et le CPU de toutes les piles.
+
+#### 5. Répétition chronométrée (7 décembre 2026)
+
+Démonstration jouée en entier en mode rapide, avec `--simuler` (chaque étape dure au moins son
+temps de parole prévu) : **15 min 01 s** (`docs/chrono-repetition-20261207.md`).
+
+| Étape | Mesure |
+|---|---|
+| Préparation (push, PR #21, pipeline rouge, import) | 5 min 04 s ; « Sécurité » de la PR : 2 min 41 s |
+| Détection | Semgrep `roundcube-sqli-entree-utilisateur` (CVSS 9.0, Critical) ligne 43 ; Gitleaks `generic-api-key` ligne 25 ; gate : 2 Critical → échec ; fusion `BLOCKED` |
+| Correction → PR #22 verte | < 5 min (checks tous verts à l'arrivée à l'étape 11) |
+| Fusion (`0f17aaf`) → chaîne de `main` | Sécurité 2 min 18 s → Déploiement et DAST 4 min 45 s → Publication 1 min 15 s |
+| Agent de déploiement | Signature valide, déploiement, sondes 6/6, « santé OK » à 12:08 (18 min après la fusion, dont ~10 min de coupure DNS vers ghcr.io ; ~10 min sans elle) |
+| k6 « charge » pendant la démonstration | 20 VU, p95 399 ms, p99 616 ms, 0 % d'erreurs, seuils respectés |
+| Retour à la normale | `defectdojo-sync` importe la chaîne de `main` : 2 vulnérabilités clôturées, alerte résolue |
+| Ressources (28 conteneurs) | VM Docker : 3,6 Gio sur 15,5 Gio (24 %), CPU max 61 % des 8 cœurs ; **hôte Windows à 86 % de RAM** |
+
+**Incident réel pendant la répétition.** De 11:56 à 12:05, l'agent ne résolvait plus le nom de
+ghcr.io (`Name or service not known`). Il a réessayé chaque minute sans intervention, puis a
+déployé dès le retour du DNS. C'est le comportement voulu d'un agent en mode pull. Le scénario
+prévoit ce cas dans le plan B.
+
+#### Captures
+
+![Fusion bloquée](captures/21-github-pr-fusion-bloquee.png)
+*Capture 21 — PR #21 (plugin vulnérable) vue par le propriétaire : « Merging is blocked », « Security gate (politique de blocage) » en échec et marquée *Required*, bouton de fusion désactivé.*
+
+![Checks rouges](captures/68-github-pr-demo-checks.png)
+*Capture 68 — Onglet Checks de la PR #21 : les analyses passent (elles produisent leurs rapports), la Security gate échoue ; code scanning : « Semgrep OSS » en échec.*
+
+![Code scanning dans la PR](captures/69-github-pr-demo-code-scanning.png)
+*Capture 69 — Conversation de la PR #21 : alertes de code scanning sur la ligne de l'injection SQL et sur celle de la clé ; commentaire de fermeture (clé révoquée, branche supprimée).*
+
+![PR de correction](captures/70-github-pr-correction.png)
+*Capture 70 — PR #22 (correction) : tous les checks verts, dont les trois obligatoires, puis fusionnée.*
+
+![Chaîne de main](captures/71-github-chaine-main.png)
+*Capture 71 — Actions filtrées sur `main` : « Merge pull request #22 » → Sécurité (2 min 18 s) → Déploiement et DAST (4 min 45 s) → Publication de l'image (1 min 15 s), enchaînés automatiquement.*
+
+![DefectDojo](captures/72-defectdojo-demo-sqli-cle.png)
+*Capture 72 — DefectDojo, constatations actives : l'injection SQL (Semgrep, CWE-89) et la clé d'API (Gitleaks, CWE-798) en tête, en **Critical** comme dans la gate.*
+
+![Tableau Sécurité](captures/73-dashboard-securite-demo.png)
+*Capture 73 — Tableau Sécurité pendant la démonstration : 2 vulnérabilités critiques (gitleaks, semgrep), alerte VulnerabiliteCritique en cours.*
+
+![E-mail](captures/74-mail-vulnerabilite-demo.png)
+*Capture 74 — Boîte `alertes@` : « [ALERTE CRITICAL] Nouvelle vulnérabilité critique », un bloc par outil (gitleaks, semgrep), avec runbook et lien vers Grafana.*
+
+![k6](captures/75-dashboard-k6-demo.png)
+*Capture 75 — Tableau « Tests de charge k6 » sur le test de la démonstration : 20 VU, ~18 requêtes/s, p95 sous 400 ms.*
+
+![Infrastructure](captures/76-dashboard-infrastructure-demo.png)
+*Capture 76 — Tableau Infrastructure pendant le même test : CPU et RAM par conteneur (Roundcube, PostgreSQL, GreenMail).*
+
+![Application](captures/77-dashboard-application-demo.png)
+*Capture 77 — Tableau Application pendant le même test : temps de réponse, disponibilité, aucune erreur.*
+
+#### Difficultés
+
+| Problème | Correction |
+|---|---|
+| Plugin copié dans `/var/www/html/plugins` : erreur 500 (le script de démarrage ne recopie plus Roundcube) | Copie dans `/usr/src/roundcubemail/plugins` |
+| Correction impossible par un simple commit : Gitleaks voit la clé dans l'historique de toutes les branches | Procédure de secret compromis : révocation, branche supprimée, correction sur une branche propre |
+| DefectDojo en High, gate en Critical : pas d'alerte | Sévérités alignées sur `policy.yml` à l'import (`sync_defectdojo.py`, image 1.1.0) |
+| Captures GitHub : `networkidle` jamais atteint sur les pages de checks | `load` + attente fixe |
+| Coupure DNS de ~10 min vers ghcr.io depuis l'agent | Aucune : l'agent réessaie seul ; ajouté au plan B |

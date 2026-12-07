@@ -687,3 +687,16 @@ Protection de `main` : checks obligatoires « Security gate (politique de blocag
   - Captures : 14, 19 et 28 (vrais Job Summary), 22 (règle de protection de `main`, page d'édition), 30 (code scanning filtré sur ZAP).
   - Chromium s'ouvre en mode visible sur la page de connexion, et l'utilisateur se connecte lui-même. Le script ne demande ni ne lit aucun mot de passe, et ne clique sur rien.
   - La session est enregistrée hors du dépôt (`%USERPROFILE%\.github-session-captures.json`, refusée si elle est dans le dépôt), puis supprimée avec `--effacer-session`.
+
+## Phase 11 — Scénario de démonstration
+
+| Élément | Configuration |
+|---|---|
+| Protection de `main` | Checks obligatoires : « Security gate (politique de blocage) », « Tests », **« Security gate DAST (ZAP) »** (ajouté par `POST repos/{owner}/{repo}/branches/main/protection/required_status_checks/contexts`) |
+| `demo/phase11/*.modele` | Plugin `annuaire_demo` : version vulnérable (`DEMO VULNERABLE`, `{{CLE_FACTICE}}` remplacé à la création) et corrigée ; activation `$config['plugins'][] = 'annuaire_demo'` (fichier inclus après `ROUNDCUBEMAIL_PLUGINS`) |
+| `scripts/demo_plugin.py` | Crée `demo-vulnerabilite` / `demo-correction` depuis `origin/main` dans un `git worktree` temporaire ; ajoute au Dockerfile `COPY plugins/annuaire_demo/ /usr/src/roundcubemail/plugins/annuaire_demo/` (arbre source recopié par le script de démarrage) ; vérifie la détection de la clé avec Gitleaks 8.30.1 en local |
+| `scripts/demo_soutenance.py` | 15 étapes, modes `rapide` (`--preparer` 1 h avant) et `complet` ; `--etape`, `--liste`, `--sans-navigateur`, `--simuler` ; état `reports/demo/etat.json`, chronométrage `reports/demo/chrono-*.md` ; checks attendus : les trois checks obligatoires |
+| `scripts/remise_a_zero_demo.py` | Ferme les PR et supprime les branches de démo, retire le plugin de `main` (PR `demo-remise-a-zero`, fusionnée quand les checks sont verts), réimporte `main` dans DefectDojo, vide `alertes@`, vérifie tout, relevé RAM/CPU (seuils 85 % / 80 %) |
+| `scripts/sync_defectdojo.py` (image `defectdojo-sync:1.1.0`) | Sévérités alignées sur `policy.yml` : Semgrep selon `security-severity` (≥ 9 Critical, ≥ 7 High, ≥ 4 Medium), y compris pour les résultats déjà connus ; Gitleaks → Critical |
+| `scripts/captures_github.py` | `--connecte --pr-bloquee <n>` (capture 21) ; `--phase11 <PR vulnérable> <PR corrigée>` (68 à 71) ; pages chargées en `load` + attente |
+| `scripts/captures.py` | Groupes `demo-vuln` (72 à 74) et `demo-k6` (75 à 77) |

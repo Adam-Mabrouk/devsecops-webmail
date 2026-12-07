@@ -82,10 +82,11 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | `app/` | Roundcube : Dockerfile, configuration, plugin vulnérable de démonstration |
 | `traefik/` | Reverse proxy devant Roundcube : métriques HTTP, traces, logs d'accès JSON |
 | `.github/workflows/` | Pipelines CI/CD (`security.yml` avec le job « Tests », `deploy-dast.yml`, `publication.yml`) |
+| `demo/phase11/` | Modèles du plugin de démonstration `annuaire_demo` (versions vulnérable et corrigée) |
 | `deploiement/` | Agent de déploiement (mode pull, cosign, sondes, retour arrière) et image volontairement cassée de démonstration |
 | `tests/` | Tests pytest des scripts et test fonctionnel du webmail (job « Tests ») |
 | `security/` | Règles Semgrep, configuration Gitleaks, ZAP et seuils de la politique de blocage |
-| `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), `captures_github.py` (captures des pages GitHub Actions et des pull requests), `demo_alertes.py` (démonstration des alertes), `security_gate.py` (politique de blocage), puis `upload_defectdojo.py` |
+| `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), `captures_github.py` (captures des pages GitHub Actions et des pull requests), `demo_alertes.py` (démonstration des alertes), `demo_soutenance.py` / `demo_plugin.py` / `remise_a_zero_demo.py` (démonstration de soutenance, phase 11), `security_gate.py` (politique de blocage), puis `upload_defectdojo.py` |
 | `observability/` | Prometheus (seuils fixes, expérience utilisateur, anomalies), Alertmanager, webhook `incidents-github`, blackbox, Loki, Alloy, Tempo, OTel Collector, Grafana |
 | `load-tests/k6/` | Scénarios de test de charge et parcours synthétique continu |
 | `docs/` | Architecture, configurations, scénario de démonstration, résultats, rapport, **conformité au cahier des charges**, runbooks |
@@ -105,7 +106,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | 9 | DefectDojo (import des rapports, exporter Prometheus, dashboard Sécurité, alertes vulnérabilité critique et exception qui expire) | ✅ |
 | 10 | Tests de charge (k6 : 4 profils, remote write Prometheus, tableau de bord, smoke en CI ; sondes IMAP/SMTP applicatives) | ✅ |
 | 10 bis | Conformité au cahier des charges : livraison continue (image signée, agent, retour arrière), synchronisation DefectDojo automatique, expérience utilisateur (Apdex, SLO 99 %), anomalies, runbooks et issues d'incident, job « Tests » obligatoire, `docs/conformite.md` | ✅ |
-| 11 | Scénario de démonstration | ⏳ |
+| 11 | Scénario de démonstration de bout en bout : plugin Roundcube vulnérable (injection SQL + clé en dur) → Semgrep/Gitleaks → fusion bloquée → correction → ZAP → déploiement par l'agent → k6 → Grafana → alerte → DefectDojo ; check DAST obligatoire ; guide de soutenance (15 min) et remise à zéro | ✅ |
 | 12 | Documentation finale | ⏳ |
 
 ## Pipeline de sécurité
