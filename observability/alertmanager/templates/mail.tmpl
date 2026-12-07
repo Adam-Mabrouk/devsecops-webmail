@@ -16,6 +16,13 @@
 {{- with .CommonLabels.client_ip }} — {{ . }}{{ end -}}
 {{- end }}
 
+{{/* -------------------------------------------- Procédure (runbook) d'une alerte */}}
+{{/* Phase 10 bis : une procédure par alerte dans docs/runbooks/<alertname>.md (test pytest :
+     chaque alerte a la sienne). Lien GitHub : lisible depuis n'importe quel poste. */}}
+{{ define "mail.runbook" -}}
+https://github.com/Adam-Mabrouk/devsecops-webmail/blob/main/docs/runbooks/{{ .Labels.alertname }}.md
+{{- end }}
+
 {{/* --------------------------------------------------- Service d'une alerte */}}
 {{ define "mail.service" -}}
 {{- if .Labels.service }}{{ .Labels.service }}{{ else if .Labels.container_label_com_docker_compose_service }}{{ .Labels.container_label_com_docker_compose_service }}{{ else }}—{{ end -}}
@@ -32,6 +39,7 @@ Service     : {{ template "mail.service" . }}
 Domaine     : {{ .Labels.domaine }}
 Début       : {{ .StartsAt.Format "02/01/2006 15:04:05" }} UTC
 Description : {{ .Annotations.description }}
+Procédure   : {{ template "mail.runbook" . }}
 Tableau de bord : {{ .Annotations.dashboard }}
 Source      : {{ .GeneratorURL }}
 
@@ -66,7 +74,8 @@ Alertmanager : {{ .ExternalURL }}
     </table>
     {{ if eq .Status "firing" }}<p style="margin:10px 0;">{{ .Annotations.description }}</p>{{ end }}
     <p style="margin:10px 0 0 0;">
-      <a href="{{ .Annotations.dashboard }}" style="background:#1f60c4;color:#fff;padding:6px 12px;text-decoration:none;border-radius:3px;">Ouvrir le tableau de bord Grafana</a>
+      <a href="{{ template "mail.runbook" . }}" style="background:#2e7d32;color:#fff;padding:6px 12px;text-decoration:none;border-radius:3px;">Procédure (runbook)</a>
+      &nbsp;<a href="{{ .Annotations.dashboard }}" style="background:#1f60c4;color:#fff;padding:6px 12px;text-decoration:none;border-radius:3px;">Ouvrir le tableau de bord Grafana</a>
       &nbsp;<a href="{{ .GeneratorURL }}" style="color:#1f60c4;">Règle dans Prometheus</a>
     </p>
   </td></tr>

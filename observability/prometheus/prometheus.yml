@@ -116,6 +116,11 @@ scrape_configs:
     static_configs:
       - targets: ["defectdojo-sync:9121"]
 
+  # --- Gestion des incidents (phase 10 bis) : webhook Alertmanager -> issues GitHub ---
+  - job_name: incidents-github
+    static_configs:
+      - targets: ["incidents-github:9131"]
+
   # --- Pile d'observabilité elle-même ---
   - job_name: prometheus
     static_configs:

@@ -21,6 +21,15 @@ route:
   group_interval: 1m       # délai avant de renvoyer un groupe modifié (dont la résolution)
   repeat_interval: 4h      # rappel si l'alerte dure
   routes:
+    # Gestion des incidents (phase 10 bis) : chaque alerte critical ouvre une issue GitHub
+    # (webhook incidents-github), fermée à la résolution. « continue » : les routes suivantes
+    # (e-mail) s'appliquent aussi. 45 s d'attente, comme ForceBruteConnexion : l'inhibition
+    # (panne IMAP) a le temps de s'activer avant qu'une issue ne soit ouverte à tort.
+    - matchers: [severity="critical"]
+      receiver: incidents-github
+      group_by: [alertname, service, container_label_com_docker_compose_service, client_ip, cible, tool]
+      group_wait: 45s
+      continue: true
     # Alerte d'inhibition (phase 10) : jamais notifiée.
     - matchers: [alertname="ImapEnEchecRecent"]
       receiver: aucun
@@ -47,6 +56,11 @@ inhibit_rules:
 
 receivers:
   - name: aucun            # récepteur vide : alertes techniques (inhibition), jamais envoyées
+  - name: incidents-github
+    webhook_configs:
+      - url: http://incidents-github:9131/alertmanager
+        send_resolved: true
+        max_alerts: 0
   - name: email-alertes
     email_configs:
       - to: alertes@webmail.local
