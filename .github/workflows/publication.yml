@@ -1,0 +1,186 @@
+# Livraison continue (phase 10 bis) : publication de l'image du webmail sur GitHub Container
+# Registry (ghcr.io), signée, une fois la security gate ET le DAST passés sur main.
+#
+# Chaîne complète sur main :
+#   push -> « Sécurité » (Gitleaks, Semgrep, Trivy, tests, security gate)
+#        -> « Déploiement et DAST » (ZAP + security gate DAST + k6 smoke)
+#        -> « Publication de l'image » (ce workflow) -> ghcr.io/…:<SHA> et :main, signées
+#        -> agent de déploiement sur le PC (docker-compose.deploiement.yml, mode pull) :
+#           vérifie la signature, déploie, sonde, revient en arrière si les sondes échouent.
+#
+# « Construire une fois, promouvoir » : l'image publiée n'est pas reconstruite ici. C'est
+# l'archive construite et analysée par Trivy image dans « Sécurité » (artefact image-webmail),
+# celle-là même que la security gate a acceptée.
+#
+# Signature sans clé (Sigstore) : cosign obtient un certificat éphémère pour l'identité OIDC
+# de CE workflow sur main ; l'agent n'accepte que cette identité. Aucune clé privée à garder.
+#
+# Le dépôt est public : pas de runner auto-hébergé (n'importe quelle PR venant d'un fork
+# pourrait exécuter du code sur le PC). Le PC tire l'image ; GitHub ne pousse rien vers lui.
+#
+# Épinglage : cosign par version ET empreinte (binaire copié depuis l'image officielle).
+name: Publication de l'image
+
+on:
+  workflow_run:
+    workflows: ["Déploiement et DAST"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      variante:
+        description: >-
+          normale : republie le dernier commit validé de main. demo-cassee : DÉMONSTRATION,
+          image volontairement défectueuse, pour prouver le retour arrière automatique de l'agent.
+        type: choice
+        options: [normale, demo-cassee]
+        default: normale
+
+permissions: {}
+
+concurrency:
+  group: publication-image
+  cancel-in-progress: false      # deux publications successives : la seconde attend
+
+env:
+  IMAGE: ghcr.io/adam-mabrouk/devsecops-webmail/webmail-roundcube
+  COSIGN_IMAGE: "ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769"
+  # Identité de signature attendue (vérifiée ici, puis par l'agent de déploiement).
+  IDENTITE: https://github.com/Adam-Mabrouk/devsecops-webmail/.github/workflows/publication.yml@refs/heads/main
+  EMETTEUR: https://token.actions.githubusercontent.com
+
+jobs:
+  publication:
+    name: Publication signée sur ghcr.io
+    # Seulement après un DAST réussi, lui-même déclenché par une « Sécurité » réussie
+    # (workflow_run) : un DAST lancé à la main ou sur une PR ne publie rien.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'workflow_run')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read      # exécutions et artefacts des deux autres workflows
+      packages: write    # envoi vers ghcr.io
+      id-token: write    # jeton OIDC pour la signature sans clé
+    steps:
+      - name: Commit validé par la security gate et par le DAST
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_DAST: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          R="$GITHUB_REPOSITORY"
+          if [ -z "$RUN_DAST" ]; then
+            # Lancement manuel : dernier DAST réussi (déclenché par « Sécurité ») du commit courant de main.
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Publication depuis main uniquement"; exit 1; }
+            RUN_DAST=$(gh api "repos/$R/actions/workflows/deploy-dast.yml/runs?head_sha=$GITHUB_SHA&event=workflow_run&status=success&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')
+            [ -n "$RUN_DAST" ] || { echo "::error::Aucun DAST réussi pour $GITHUB_SHA : rien à publier"; exit 1; }
+          fi
+          # Le DAST dépose le commit qu'il a réellement déployé et attaqué, et l'exécution
+          # « Sécurité » qui l'a déclenché (artefact commit-teste).
+          gh run download "$RUN_DAST" -R "$R" -n commit-teste -D "$RUNNER_TEMP/commit"
+          . "$RUNNER_TEMP/commit/commit-teste.env"
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ && "$RUN_SECURITE" =~ ^[0-9]+$ ]] || { echo "::error::artefact commit-teste invalide"; exit 1; }
+          # La security gate de ce commit doit avoir réussi, sur main.
+          gh api "repos/$R/actions/runs/$RUN_SECURITE" --jq '[.path, .head_branch, .head_sha, .conclusion] | @tsv' > "$RUNNER_TEMP/secu"
+          read -r chemin branche sha conclusion < "$RUNNER_TEMP/secu"
+          [ "$chemin" = .github/workflows/security.yml ] && [ "$branche" = main ] && [ "$sha" = "$COMMIT" ] && [ "$conclusion" = success ] \
+            || { echo "::error::Sécurité $RUN_SECURITE : $chemin $branche $sha $conclusion (attendu : succès sur main pour $COMMIT)"; exit 1; }
+          echo "Commit $COMMIT : Sécurité $RUN_SECURITE réussie, DAST $RUN_DAST réussi"
+          { echo "sha=$COMMIT"; echo "run_securite=$RUN_SECURITE"; echo "run_dast=$RUN_DAST"; } >> "$GITHUB_OUTPUT"
+
+      - name: Récupération du code publié (Dockerfile de la variante de démonstration)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.commit.outputs.sha }}
+
+      - name: Image analysée par Trivy (artefact de « Sécurité »)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.commit.outputs.sha }}
+          RUN_SECURITE: ${{ steps.commit.outputs.run_securite }}
+        run: |
+          set -euo pipefail
+          gh run download "$RUN_SECURITE" -R "$GITHUB_REPOSITORY" -n image-webmail -D "$RUNNER_TEMP/image"
+          docker load -i "$RUNNER_TEMP/image/image.tar"
+          revision=$(docker image inspect "webmail-roundcube:${SHA::7}" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+          [ "$revision" = "$SHA" ] || { echo "::error::l'image porte la révision « $revision », attendu $SHA"; exit 1; }
+          rm -f "$RUNNER_TEMP/image/image.tar"
+
+      - name: Variante de démonstration (image volontairement défectueuse)
+        if: ${{ inputs.variante == 'demo-cassee' }}
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          # DEMO VULNERABLE - NE PAS UTILISER EN PRODUCTION : base de données injoignable.
+          docker build --build-arg "IMAGE=webmail-roundcube:${SHA::7}" \
+            -t "webmail-roundcube:${SHA::7}-demo-cassee" deploiement/demo-cassee/
+
+      - name: Connexion à ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Envoi (étiquettes <SHA> et main)
+        id: envoi
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+          VARIANTE: ${{ inputs.variante || 'normale' }}
+        run: |
+          set -euo pipefail
+          local_tag="webmail-roundcube:${SHA::7}"; etiquette="$SHA"
+          if [ "$VARIANTE" = demo-cassee ]; then local_tag="$local_tag-demo-cassee"; etiquette="$SHA-demo-cassee"; fi
+          docker tag "$local_tag" "$IMAGE:$etiquette"
+          docker push -q "$IMAGE:$etiquette"
+          empreinte=$(docker image inspect "$IMAGE:$etiquette" --format '{{ index .RepoDigests 0 }}' | cut -d@ -f2)
+          # « main » : étiquette mobile suivie par l'agent de déploiement (dernière version validée).
+          docker tag "$local_tag" "$IMAGE:main"
+          docker push -q "$IMAGE:main"
+          { echo "etiquette=$etiquette"; echo "empreinte=$empreinte"; } >> "$GITHUB_OUTPUT"
+          echo "Publiée : $IMAGE:$etiquette ($empreinte)"
+
+      - name: Installation de cosign (binaire de l'image officielle épinglée)
+        run: |
+          id=$(docker create "$COSIGN_IMAGE")
+          sudo docker cp "$id:/ko-app/cosign" /usr/local/bin/cosign
+          docker rm "$id" >/dev/null
+          cosign version | grep GitVersion
+
+      - name: Signature sans clé (Sigstore) puis vérification
+        env:
+          REF: ${{ env.IMAGE }}@${{ steps.envoi.outputs.empreinte }}
+        run: |
+          # Signée par empreinte : la signature vaut pour ce contenu exact, pas pour une étiquette.
+          cosign sign --yes "$REF"
+          cosign verify --certificate-identity "$IDENTITE" --certificate-oidc-issuer "$EMETTEUR" "$REF" > /dev/null
+          echo "Signature vérifiée : $REF"
+
+      - name: Résumé (Job Summary)
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+          ETIQUETTE: ${{ steps.envoi.outputs.etiquette }}
+          EMPREINTE: ${{ steps.envoi.outputs.empreinte }}
+          RUN_SECURITE: ${{ steps.commit.outputs.run_securite }}
+          RUN_DAST: ${{ steps.commit.outputs.run_dast }}
+          VARIANTE: ${{ inputs.variante || 'normale' }}
+        run: |
+          u="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          {
+            echo "## Image publiée sur ghcr.io"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Image | \`$IMAGE:$ETIQUETTE\` (et \`:main\`) |"
+            echo "| Empreinte | \`$EMPREINTE\` |"
+            echo "| Commit | [\`${SHA::7}\`]($u/commit/$SHA) |"
+            echo "| Security gate | [exécution $RUN_SECURITE]($u/actions/runs/$RUN_SECURITE) ✅ |"
+            echo "| DAST + k6 smoke | [exécution $RUN_DAST]($u/actions/runs/$RUN_DAST) ✅ |"
+            echo "| Signature | Sigstore, identité \`$IDENTITE\` ✅ |"
+            echo "| Variante | $VARIANTE |"
+            echo
+            echo "L'agent de déploiement du PC la détecte (étiquette \`main\`), vérifie la signature et la déploie."
+          } >> "$GITHUB_STEP_SUMMARY"

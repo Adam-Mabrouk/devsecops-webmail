@@ -97,6 +97,11 @@ scrape_configs:
     static_configs:
       - targets: ["mailserver:9404"]
 
+  # --- Livraison continue (phase 10 bis) : agent de déploiement (docker-compose.deploiement.yml) ---
+  - job_name: deploiement-agent
+    static_configs:
+      - targets: ["agent-deploiement:9130"]
+
   # --- Sécurité (phase 9) : DefectDojo, exceptions.yml, GitHub Actions ---
   # Démarré avec docker-compose.security.yml ; absent = cible « down », sans autre effet.
   - job_name: security-exporter

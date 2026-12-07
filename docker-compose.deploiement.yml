@@ -1,0 +1,77 @@
+# Livraison continue (phase 10 bis) : agent de déploiement en mode « pull ».
+# Démarrage (après docker-compose.app.yml et docker-compose.observability.yml) :
+#   docker compose -f docker-compose.deploiement.yml up -d --build --wait
+#
+# L'agent surveille ghcr.io/adam-mabrouk/devsecops-webmail/webmail-roundcube:main, publiée et
+# signée par .github/workflows/publication.yml après la security gate et le DAST. Il vérifie
+# la signature, recrée le conteneur roundcube du projet webmail-app, sonde le webmail et
+# revient automatiquement à la version précédente si les sondes échouent (deploiement/agent.py).
+#
+# Risque accepté : recréer un conteneur exige l'API Docker en écriture, ce qui revient à des
+# droits d'administrateur sur la machine Docker. Atténuations : l'agent n'a pas le socket ; il
+# passe par un proxy qui refuse exec, build, swarm, secrets, plugins et configs, joignable
+# seulement sur un réseau interne sans accès extérieur ; l'agent tourne sans root, sans
+# capacité Linux, en lecture seule ; il n'exécute que des images signées par le workflow de main.
+
+name: webmail-deploiement
+
+services:
+  agent-deploiement:
+    build: deploiement
+    image: webmail-devsecops/agent-deploiement:1.0.0
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 256m
+    environment:
+      DOCKER_HOST: tcp://proxy-docker-deploiement:2375
+      IMAGE_DEPOT: ghcr.io/adam-mabrouk/devsecops-webmail/webmail-roundcube
+      ETIQUETTE: main
+      INTERVALLE: "60"
+    volumes:
+      # Fichier compose de l'application (lecture seule) et .env (secrets lus par compose ;
+      # l'agent y écrit ROUNDCUBE_IMAGE, la version en service).
+      - ./docker-compose.app.yml:/depot/docker-compose.app.yml:ro
+      - ./.env:/depot/.env
+      - deploiement-etat:/etat     # version en service, historique, versions refusées
+    networks: [webmail, deploiement]
+    depends_on: [proxy-docker-deploiement]
+
+  # Proxy du socket Docker : écriture autorisée (POST) mais limitée aux conteneurs, images,
+  # réseaux et volumes ; exec, build, swarm, secrets, configs, plugins et système refusés.
+  proxy-docker-deploiement:
+    image: tecnativa/docker-socket-proxy:v0.4.2
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    environment:
+      CONTAINERS: 1
+      IMAGES: 1
+      NETWORKS: 1
+      VOLUMES: 1
+      INFO: 1
+      VERSION: 1
+      EVENTS: 1
+      DISTRIBUTION: 1
+      POST: 1
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+      EXEC: 0
+      BUILD: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [deploiement]
+
+volumes:
+  deploiement-etat:
+
+networks:
+  webmail:
+    name: webmail-net
+    external: true       # créé par docker-compose.app.yml
+  deploiement:
+    name: deploiement-interne
+    internal: true       # proxy injoignable depuis le reste de la plateforme et sans Internet

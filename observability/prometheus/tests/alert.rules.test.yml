@@ -397,3 +397,74 @@ tests:
                 Les compteurs de vulnérabilités et l'état des pipelines du tableau de bord Sécurité ne sont plus
                 à jour. Vérifier docker compose -f docker-compose.security.yml ps et les journaux de security-exporter.
               dashboard: http://127.0.0.1:3000/d/dsw-securite
+
+  # Livraison continue (phase 10 bis) : un retour arrière de l'agent -> DeploiementAnnule
+  # (warning) pendant 15 min ; un succès ne déclenche rien.
+  - interval: 1m
+    input_series:
+      - series: 'deploiement_total{job="deploiement-agent", instance="agent-deploiement:9130", resultat="retour_arriere"}'
+        values: "0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+      - series: 'deploiement_total{job="deploiement-agent", instance="agent-deploiement:9130", resultat="succes"}'
+        values: "0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: DeploiementAnnule
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: DeploiementAnnule
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: application, service: webmail, job: deploiement-agent,
+                         instance: "agent-deploiement:9130", resultat: retour_arriere}
+            exp_annotations:
+              titre: Déploiement annulé (retour arrière automatique)
+              resume: "L'agent a annulé un déploiement (retour_arriere) : les sondes ont échoué sur la nouvelle version."
+              description: >-
+                La version publiée sur ghcr.io (étiquette main) a été déployée puis retirée. Elle est mise sur
+                liste noire par l'agent. Voir l'annotation dans Grafana et les journaux de agent-deploiement (Loki).
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+      - eval_time: 20m
+        alertname: DeploiementAnnule
+        exp_alerts: []
+
+  # Image non signée par le workflow de main : refusée par l'agent -> critical.
+  - interval: 1m
+    input_series:
+      - series: 'deploiement_total{job="deploiement-agent", instance="agent-deploiement:9130", resultat="signature_refusee"}'
+        values: "0 0 1 1 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SignatureImageRefusee
+        exp_alerts:
+          - exp_labels: {severity: critical, domaine: securite, service: chaine-ci-cd, job: deploiement-agent,
+                         instance: "agent-deploiement:9130", resultat: signature_refusee}
+            exp_annotations:
+              titre: Image refusée (signature invalide)
+              resume: "L'agent de déploiement a refusé une image dont la signature ne correspond pas au workflow de main."
+              description: >-
+                Une image a été poussée sur ghcr.io hors de la chaîne validée (security gate, DAST, publication
+                signée). Elle n'a pas été déployée. Vérifier qui l'a publiée (onglet Packages de GitHub).
+              dashboard: http://127.0.0.1:3000/d/dsw-application
+
+  # Agent qui ne lit plus le registre depuis plus de 15 min (+ 5 min de délai « for »).
+  - interval: 1m
+    input_series:
+      - series: 'deploiement_verification_registre_timestamp_seconds{job="deploiement-agent", instance="agent-deploiement:9130"}'
+        values: "0+60x5 300x40"
+      - series: 'up{job="deploiement-agent", instance="agent-deploiement:9130"}'
+        values: "1x45"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: AgentDeploiementInjoignable
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: AgentDeploiementInjoignable
+        exp_alerts:
+          - exp_labels: {severity: warning, domaine: application, service: deploiement, job: deploiement-agent,
+                         instance: "agent-deploiement:9130"}
+            exp_annotations:
+              titre: Agent de déploiement bloqué
+              resume: "L'agent de déploiement ne lit plus le registre ghcr.io (ou ne répond plus) depuis plus de 15 min."
+              description: >-
+                Les versions validées par la CI ne sont plus déployées. Vérifier docker compose -f
+                docker-compose.deploiement.yml ps, la connexion Internet et les journaux de l'agent.
+              dashboard: http://127.0.0.1:3000/d/dsw-application
