@@ -9,9 +9,11 @@ L'application cible est le webmail **Roundcube**, accompagné d'une base Postgre
 
 ## Prérequis
 
-- Windows avec **Docker Desktop** (backend WSL2) démarré
-- **Git**
+- Windows avec **Docker Desktop** (backend WSL2) démarré ; prévoir environ 16 Gio alloués à Docker pour les quatre piles
+- **Git** et **GitHub CLI** (`gh auth login`) pour les pipelines, la synchronisation DefectDojo et la démonstration
+- **Python 3.13+** pour les scripts (démonstration, tests de charge, captures, rapport)
 - PowerShell
+- Facultatif : **pandoc** 3.x (`winget install JohnMacFarlane.Pandoc`) pour régénérer `docs/rapport.docx` et `docs/rapport.pdf`
 
 Vérification :
 
@@ -25,12 +27,21 @@ docker run --rm hello-world
 ## Démarrage rapide
 
 ```powershell
-git clone <url-du-depot>
+git clone https://github.com/Adam-Mabrouk/devsecops-webmail.git
 cd devsecops-webmail
-Copy-Item .env.example .env   # puis adapter les valeurs
+Copy-Item .env.example .env   # puis remplir TOUTES les valeurs (voir les commentaires du fichier)
+
+# Environnement Python des scripts
+python -m venv .venv
+.venv\Scripts\python -m pip install -r scripts/requirements-gate.txt -r scripts/requirements-captures.txt -r tests/requirements.txt
+.venv\Scripts\python -m playwright install chromium
 ```
 
+Le `.env` doit être complet avant le premier démarrage : chaque fichier Compose refuse de démarrer si une variable obligatoire manque (`${VAR:?}`). Valeurs aléatoires : `python -c "import secrets; print(secrets.token_urlsafe(18))"` (la clé DES de Roundcube fait exactement 24 caractères, la clé AES de DefectDojo 32). `GITHUB_TOKEN` est exigé dès la pile d'observabilité (webhook des issues d'incident).
+
 ### Lancer la plateforme
+
+L'ordre compte : `docker-compose.app.yml` crée le réseau `webmail-net` (172.30.0.0/24) que les trois autres piles rejoignent.
 
 ```powershell
 # 1. Application (crée le réseau webmail-net) : Traefik -> Roundcube, PostgreSQL, GreenMail
@@ -55,7 +66,7 @@ python scripts/test_charge.py smoke          # ou charge, stress, pic (plusieurs
 python scripts/test_charge.py --analyser <testid>   # tableau des résultats, global et par palier
 ```
 
-k6 tourne dans un conteneur (`grafana/k6`) et envoie ses métriques à Prometheus : tableau de bord Grafana « Tests de charge k6 ». Après un stress, GreenMail peut rester à court de mémoire (alerte `ServeurMailIndisponible`) : `docker compose -f docker-compose.app.yml restart mailserver`. Stress avec la boîte allégée à chaque palier : `python scripts/test_charge.py stress --vider-paliers` (comparaison avant/après : `docs/rapport.md`, phase 10, section 8). Vérification de l'alerting jusqu'à la rupture : `python scripts/test_charge.py stresscourt --vider-paliers`, et `python scripts/verifier_inhibition.py` (inhibition de la force brute pendant une panne IMAP).
+k6 tourne dans un conteneur (`grafana/k6`) et envoie ses métriques à Prometheus : tableau de bord Grafana « Tests de charge k6 ». Après un stress, GreenMail peut rester à court de mémoire (alerte `ServeurMailIndisponible`) : `docker compose -f docker-compose.app.yml restart mailserver`. Stress avec la boîte allégée à chaque palier : `python scripts/test_charge.py stress --vider-paliers` (comparaison avant/après : `docs/rapport.md`, § 4.10.10). Vérification de l'alerting jusqu'à la rupture : `python scripts/test_charge.py stresscourt --vider-paliers`, et `python scripts/verifier_inhibition.py` (inhibition de la force brute pendant une panne IMAP).
 
 | Interface | URL | Identifiants |
 |---|---|---|
@@ -73,7 +84,7 @@ Les interfaces d'administration ne sont publiées que sur `127.0.0.1`.
 
 Arrêt : `docker compose -f docker-compose.deploiement.yml down`, `docker compose -f docker-compose.security.yml down`, `docker compose -f docker-compose.observability.yml down`, puis `docker compose -f docker-compose.app.yml down` (ajouter `-v` pour effacer les données).
 
-Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir ci-dessous).
+Vérification : `docker compose -f docker-compose.app.yml ps` (et de même pour les autres piles) ; tous les services doivent être `running` ou `healthy`. Prometheus → Status → Targets : toutes les cibles UP.
 
 ## Arborescence
 
@@ -86,10 +97,10 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | `deploiement/` | Agent de déploiement (mode pull, cosign, sondes, retour arrière) et image volontairement cassée de démonstration |
 | `tests/` | Tests pytest des scripts et test fonctionnel du webmail (job « Tests ») |
 | `security/` | Règles Semgrep, configuration Gitleaks, ZAP et seuils de la politique de blocage |
-| `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), `captures_github.py` (captures des pages GitHub Actions et des pull requests), `demo_alertes.py` (démonstration des alertes), `demo_soutenance.py` / `demo_plugin.py` / `remise_a_zero_demo.py` (démonstration de soutenance, phase 11), `security_gate.py` (politique de blocage), puis `upload_defectdojo.py` |
+| `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), `captures_github.py` (captures des pages GitHub Actions et des pull requests), `demo_alertes.py` (démonstration des alertes), `demo_soutenance.py` / `demo_plugin.py` / `remise_a_zero_demo.py` (démonstration de soutenance, phase 11), `security_gate.py` (politique de blocage), `sync_defectdojo.py` (import dans DefectDojo), `test_charge.py` (k6), `generer_rapport.py` (contrôles du rapport, versions Word et PDF) |
 | `observability/` | Prometheus (seuils fixes, expérience utilisateur, anomalies), Alertmanager, webhook `incidents-github`, blackbox, Loki, Alloy, Tempo, OTel Collector, Grafana |
 | `load-tests/k6/` | Scénarios de test de charge et parcours synthétique continu |
-| `docs/` | Architecture, configurations, scénario de démonstration, résultats, rapport, **conformité au cahier des charges**, runbooks |
+| `docs/` | **Rapport** (`rapport.md`, `.docx`, `.pdf`), **guide de soutenance**, architecture, configurations, scénario de démonstration, résultats, conformité au cahier des charges, runbooks |
 
 ## Avancement
 
@@ -107,7 +118,7 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | 10 | Tests de charge (k6 : 4 profils, remote write Prometheus, tableau de bord, smoke en CI ; sondes IMAP/SMTP applicatives) | ✅ |
 | 10 bis | Conformité au cahier des charges : livraison continue (image signée, agent, retour arrière), synchronisation DefectDojo automatique, expérience utilisateur (Apdex, SLO 99 %), anomalies, runbooks et issues d'incident, job « Tests » obligatoire, `docs/conformite.md` | ✅ |
 | 11 | Scénario de démonstration de bout en bout : plugin Roundcube vulnérable (injection SQL + clé en dur) → Semgrep/Gitleaks → fusion bloquée → correction → ZAP → déploiement par l'agent → k6 → Grafana → alerte → DefectDojo ; check DAST obligatoire ; guide de soutenance (15 min) et remise à zéro | ✅ |
-| 12 | Documentation finale | ⏳ |
+| 12 | Documentation finale : rapport consolidé (+ Word et PDF), guide de soutenance, README vérifié | ✅ |
 
 ## Pipeline de sécurité
 
@@ -135,6 +146,18 @@ MSYS_NO_PATHCONV=1 docker run --rm --network host --shm-size=2g -e ZAP_COOKIE \
   -v "$(pwd -W)/reports/zap/plan:/zap/wrk/config:ro" -v "$(pwd -W)/reports/zap:/zap/wrk/rapports" \
   zaproxy/zap-stable:2.17.1 zap.sh -cmd -port 8099 -autorun /zap/wrk/config/automation.yaml
 ```
+
+## Documentation
+
+| Document | Contenu |
+|---|---|
+| [docs/rapport.md](docs/rapport.md) ([Word](docs/rapport.docx), [PDF](docs/rapport.pdf)) | Rapport de projet consolidé |
+| [docs/guide-soutenance.md](docs/guide-soutenance.md) | Composants expliqués simplement, glossaire, questions du jury |
+| [docs/scenarios-demo.md](docs/scenarios-demo.md) | Démonstration de soutenance (15 min), plan B, remise à zéro |
+| [docs/conformite.md](docs/conformite.md) | Conformité au cahier des charges, exigence par exigence |
+| [docs/architecture.md](docs/architecture.md), [docs/configurations.md](docs/configurations.md), [docs/resultats.md](docs/resultats.md) | Choix techniques, fichiers de configuration, mesures brutes |
+
+Régénérer le Word et le PDF après une modification du rapport : `.venv\Scripts\python scripts/generer_rapport.py` (contrôles seuls : `--verifier`).
 
 ## Sécurité du dépôt
 

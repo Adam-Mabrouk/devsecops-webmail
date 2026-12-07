@@ -700,3 +700,14 @@ Protection de `main` : checks obligatoires « Security gate (politique de blocag
 | `scripts/sync_defectdojo.py` (image `defectdojo-sync:1.1.0`) | Sévérités alignées sur `policy.yml` : Semgrep selon `security-severity` (≥ 9 Critical, ≥ 7 High, ≥ 4 Medium), y compris pour les résultats déjà connus ; Gitleaks → Critical |
 | `scripts/captures_github.py` | `--connecte --pr-bloquee <n>` (capture 21) ; `--phase11 <PR vulnérable> <PR corrigée>` (68 à 71) ; pages chargées en `load` + attente |
 | `scripts/captures.py` | Groupes `demo-vuln` (72 à 74) et `demo-k6` (75 à 77) |
+
+## Phase 12 — Documentation finale
+
+| Élément | Configuration |
+|---|---|
+| `scripts/generer_rapport.py` | Source unique `docs/rapport.md`. Met à jour le sommaire et l'index des captures (marqueurs `<!-- sommaire -->`, `<!-- index-captures -->`) ; contrôles : images présentes, toutes les captures citées, numérotation continue, légende « Capture N — » au bon numéro, sections numérotées sans trou, ancres valides (ancres GitHub, aussi depuis les autres `.md`) ; `--verifier` : contrôles seuls ; `--captures` : captures 78 et 79 |
+| Rendu des schémas | `minlag/mermaid-cli:12.0.1@sha256:18938e53…` en conteneur, PNG à l'échelle 2, cache `reports/rapport/mermaid/` (empreinte du source) |
+| Word | pandoc 3.14, lecture `gfm` (ancres identiques à GitHub), filtre Lua (sauts de page `<!-- saut-de-page -->`, image et légende séparées), modèle dérivé du modèle pandoc : 10,5 pt, `fr-FR`, code 9 pt, tableaux bordés, figures centrées |
+| PDF | pandoc → HTML autonome (`--embed-resources`, CSS A4) → Chromium (Playwright) `page.pdf`, pied de page numéroté ; pas de LaTeX |
+| Vérifications | Nombre d'images intégrées (`word/media/` du `.docx`, images distinctes du PDF via PyMuPDF 2.2) égal à captures + schémas |
+| `scripts/requirements-captures.txt` | + `pymupdf==2.2` |
