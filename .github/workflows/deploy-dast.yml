@@ -204,9 +204,7 @@ jobs:
           RUN_SECURITE: ${{ github.event.workflow_run.id }}
         run: |
           mkdir -p "$RUNNER_TEMP/commit"
-          printf 'COMMIT=%s
-RUN_SECURITE=%s
-' "$COMMIT" "$RUN_SECURITE" > "$RUNNER_TEMP/commit/commit-teste.env"
+          printf 'COMMIT=%s\nRUN_SECURITE=%s\n' "$COMMIT" "$RUN_SECURITE" > "$RUNNER_TEMP/commit/commit-teste.env"
           cat "$RUNNER_TEMP/commit/commit-teste.env"
 
       - name: Publication du commit testé

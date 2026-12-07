@@ -203,7 +203,12 @@ jobs:
         run: |
           # Étiquettes OCI : dépôt source (lien du paquet ghcr.io) et commit, relu par la
           # publication et par l'agent de déploiement (phase 10 bis).
-          docker build --pull -t "webmail-roundcube:${GITHUB_SHA::7}"             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"             --label "org.opencontainers.image.revision=$GITHUB_SHA"             --label "org.opencontainers.image.title=webmail-roundcube"             --label "org.opencontainers.image.description=Roundcube durci du projet DevSecOps Webmail"             app/
+          docker build --pull -t "webmail-roundcube:${GITHUB_SHA::7}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.title=webmail-roundcube" \
+            --label "org.opencontainers.image.description=Roundcube durci du projet DevSecOps Webmail" \
+            app/
           docker save "webmail-roundcube:${GITHUB_SHA::7}" -o /tmp/image.tar
           docker image ls "webmail-roundcube:${GITHUB_SHA::7}"
 
