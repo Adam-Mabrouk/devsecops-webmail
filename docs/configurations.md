@@ -572,3 +572,13 @@ Avant chaque profil : veille de Windows bloquée, boîte de test vidée par lots
 - `app/Dockerfile` : `MaxRequestWorkers 80` (prefork), vérifié par `grep` à la construction.
 - `docker-compose.app.yml` : `db` lancé avec `-c max_connections=100` (à modifier avec `MaxRequestWorkers`) ; `mailserver` : `JAVA_OPTS` = `-Djava.net.preferIPv4Stack=true -Xms640m -Xmx640m -XX:+UseG1GC`, `mem_limit: 1g`.
 - `scripts/test_charge.py` : option `--vider-paliers` (INBOX réduite aux 100 plus récents et Sent vidé au début de chaque palier), comptage des « too many clients » et des `OutOfMemoryError` dans `docker logs`.
+
+### Alerting corrigé (phase 10, section 9 du rapport)
+
+- `alert.rules.yml` : `TauxErreurs5xxEleve` sur `traefik_entrypoint_requests_total{entrypoint="web"}` ; `TraefikAucunServeurSain` (critical) ; `WebmailIndisponible`, `WebmailPageErreur`, `ServeurMailIndisponible` : `avg_over_time(probe_success[5m]) < 0.8`, `for: 30s` ; `ImapEnEchecRecent` (info, `min_over_time(probe_success{job="blackbox-imap"}[7m]) == 0`), source d'inhibition.
+- `alertmanager.yml` : récepteur vide `aucun` (route de `ImapEnEchecRecent`) ; route `ForceBruteConnexion` avec `group_wait: 45s` ; inhibition `ImapEnEchecRecent` → `ForceBruteConnexion`.
+- `mailserver/Dockerfile` + `mailserver/jmx-exporter.yml` : agent JMX exporter 1.7.0 (`ADD --checksum`), `-javaagent:/opt/jmx/jmx_prometheus_javaagent.jar=9404:/opt/jmx/config.yml` dans `JAVA_OPTS` ; job Prometheus `greenmail-jvm` (`mailserver:9404`, port non publié).
+- `load-tests/k6/scenario.js` : profil `stresscourt`. `scripts/test_charge.py` : tas Java et ramasse-miettes de GreenMail par palier.
+- `scripts/verifier_inhibition.py` : test de l'inhibition par l'API d'Alertmanager (alertes synthétiques `verification="inhibition"`, expirées à la fin).
+- Vérifications : `promtool test rules` ; `amtool check-config` et `amtool config routes test --config.file=/etc/alertmanager/alertmanager.yml alertname=ImapEnEchecRecent` (→ `aucun`).
+- `scripts/captures.py` : `--seulement alerting-direct` (51, 52, pendant l'effondrement), `--seulement alerting-apres` (53 à 55).

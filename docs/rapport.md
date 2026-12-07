@@ -942,10 +942,10 @@ La boucle a aussi servi de test pour la supervision corrigée :
 
 - ✅ **Plus de panne silencieuse en HTTP 200** : les erreurs sont maintenant de vrais codes HTTP (503 et 401) et apparaissent dans k6 et dans le panneau « Erreurs HTTP » (capture 46).
 - ✅ `ServeurMailIndisponible` s'est déclenchée **pendant** le test, et non plus après. Ses e-mails n'ont pu partir qu'au redémarrage de GreenMail (14:02, capture 49 : la liste montre les envois en attente arrivés d'un coup). C'est la limite déjà signalée : le canal d'alerte dépend du serveur surveillé.
-- ❌ **Deux nouveaux angles morts**, non corrigés dans cette itération (une prochaine boucle) :
+- ❌ **Deux nouveaux angles morts**, corrigés ensuite (section 9) :
   1. **`TauxErreurs5xxEleve` ne s'est pas déclenchée** alors que 99 % des requêtes échouaient. Elle est calculée sur `traefik_service_requests_total{service="roundcube@file"}`, or un 503 renvoyé par Traefik faute de serveur sain n'est attribué à aucun service. Il n'apparaît que dans `traefik_entrypoint_requests_total` (jusqu'à 2 295 réponses 503/s). Correction proposée : calculer le taux sur l'entrypoint `web`, et alerter sur `traefik_service_server_up == 0`.
   2. **`WebmailIndisponible` et `WebmailPageErreur` ne se sont pas déclenchées** : leurs sondes échouaient une fois sur deux (Traefik remettait Roundcube en service entre deux contrôles), et chaque succès remettait à zéro le délai `for: 1m`. Correction proposée : une condition sur la proportion d'échecs, par exemple `avg_over_time(probe_success[3m]) < 0.7`.
-- ⚠️ `ForceBruteConnexion` sur l'adresse de k6 : les connexions refusées faute d'IMAP (401) sont comptées comme des mots de passe erronés. C'est un faux positif connu : la règle Loki ne distingue pas les deux cas.
+- ⚠️ `ForceBruteConnexion` sur l'adresse de k6 : les connexions refusées faute d'IMAP (401) sont comptées comme des mots de passe erronés. C'est un faux positif connu : la règle Loki ne distingue pas les deux cas. Corrigé en section 9.
 
 ##### 8.6 Captures
 
@@ -974,3 +974,101 @@ La boucle a aussi servi de test pour la supervision corrigée :
 | L'e-mail d'alerte du premier essai de la sonde a été effacé par le redémarrage de GreenMail | Incident reproduit une seconde fois pour la capture 49 |
 
 **Limites** : une seule campagne de chaque côté, sur la même machine (variance non mesurée) ; les trois corrections ont été appliquées ensemble, leurs effets ne sont donc pas isolés un par un. On peut seulement les attribuer à partir des métriques : 0 « too many clients » pour Apache/PostgreSQL, CPU de GreenMail à 60 VU pour la JVM et la boîte.
+
+#### 9. Correction des angles morts de l'alerting
+
+**Objectif** : corriger les trois défauts de l'alerting révélés par le stress de la section 8, les couvrir par des tests, puis prouver sur une vraie panne que les bonnes alertes partent, et que la fausse ne part plus.
+
+##### 9.1 Corrections
+
+| Angle mort (section 8.5) | Correction | Fichiers |
+|---|---|---|
+| `TauxErreurs5xxEleve` muette à 99 % d'échecs : un 503 de Traefik « sans serveur sain » n'est attribué à aucun service | Taux calculé sur le **point d'entrée** `traefik_entrypoint_requests_total{entrypoint="web"}`. Nouvelle alerte critical **`TraefikAucunServeurSain`** : `max by (service) (avg_over_time(traefik_service_server_up{service="roundcube@file"}[3m])) < 0.8`. Tableau Application : 5xx et classes de statut mesurés au point d'entrée, courbe « Roundcube retiré par Traefik ». | `alert.rules.yml`, `generer_dashboards.py` |
+| Sondes instables : un succès sur deux remettait à zéro le délai `for: 1m` de `WebmailIndisponible` et `WebmailPageErreur` | **Proportion de réussite sur 5 min** : `avg_over_time(probe_success[5m]) < 0.8` (au moins 5 échecs sur 20 sondes, consécutifs ou non), `for: 30s` contre une fenêtre presque vide après un redémarrage de Prometheus. Même règle pour `ServeurMailIndisponible` (IMAP et SMTP). | `alert.rules.yml` |
+| Faux positif `ForceBruteConnexion` : pendant une panne IMAP, chaque connexion échoue (401), quel que soit le mot de passe | **Inhibition dans Alertmanager**. Source : `ImapEnEchecRecent`, une alerte technique (`severity: info`, routée vers le récepteur vide `aucun`), active tant qu'une sonde IMAP a échoué dans les **7** dernières minutes (`min_over_time(probe_success{job="blackbox-imap"}[7m]) == 0`). Route dédiée à `ForceBruteConnexion` avec `group_wait: 45s` : l'inhibition n'est vérifiée qu'à l'envoi, et la sonde IMAP passe toutes les 15 s. | `alert.rules.yml`, `alertmanager.yml` |
+| Bonus : tas Java de GreenMail non mesuré (hypothèse de la section 8.4) | Image `mailserver/Dockerfile` : GreenMail 2.1.16 + agent **JMX exporter 1.7.0** (téléchargé depuis la publication GitHub, empreinte SHA-256 vérifiée par `ADD --checksum`). Agent lancé par `-javaagent`, port interne 9404, job `greenmail-jvm`. MBeans applicatifs exclus : seules les métriques `jvm_*` sont exportées. Panneaux « tas Java » et « ramasse-miettes » (tableaux k6 et Infrastructure), colonnes dans `test_charge.py`. | `mailserver/`, `docker-compose.app.yml`, `prometheus.yml` |
+
+**Tests** (`promtool test rules`, tous verts) :
+- sondes qui oscillent (une sur deux) : les trois alertes de sonde partent ;
+- un échec isolé sur 20 sondes : rien ;
+- 99 % de 503 au point d'entrée alors que le service ne voit que des 200 : `TauxErreurs5xxEleve` ;
+- Roundcube retiré une fois sur deux : `TraefikAucunServeurSain` ;
+- `ImapEnEchecRecent` active pendant 7 min après un échec, puis résolue ;
+- les tests existants ont été mis à jour (nouveaux résumés en pourcentage).
+
+promtool ne teste pas Alertmanager. Pour l'inhibition, **`scripts/verifier_inhibition.py`** envoie deux alertes synthétiques à l'API d'Alertmanager et vérifie que `ForceBruteConnexion` est `suppressed`, inhibée par `ImapEnEchecRecent` (résultat : OK). `amtool check-config` et `amtool config routes test` valident la configuration et le routage.
+
+##### 9.2 Preuve sur une vraie panne : profil `stresscourt`
+
+Nouveau profil k6 : paliers de 2 min à 40, 80 et 100 VU, puis **130 VU pendant 5 min**, pour laisser aux alertes à fenêtre de 5 min le temps de partir. Boîte allégée à chaque palier. Les états d'Alertmanager ont été relevés toutes les 10 s pendant le test et jusqu'au retour au calme.
+
+**Premier essai (`stresscourt-20261206-232847`) : inhibition incomplète.** `ForceBruteConnexion` est restée inhibée pendant toute la panne (capture 52), mais l'alerte est partie **à la fin de l'incident**, à 00:46:19. La source (fenêtre de 5 min, comme le comptage) s'est résolue **20 s trop tôt** : le comptage des connexions échouées arrive en retard par la règle Loki (évaluée toutes les 30 s), l'ingestion et l'écriture dans Prometheus, et la sonde IMAP ne passe que toutes les 15 s. Fenêtre de la source portée à **7 min**, avec un test, puis même stress relancé.
+
+**Second essai (`stresscourt-20261206-234808`)**, chronologie d'Alertmanager :
+
+| Heure | Alerte | État dans Alertmanager |
+|---|---|---|
+| 00:54:13 | (début du palier de 130 VU) | |
+| 00:56:19 | `TauxErreurs5xxEleve` | **active → e-mail** (avant les sondes) |
+| 00:57:19 | `TraefikAucunServeurSain` | **active → e-mail** |
+| 00:57:29 | `ImapEnEchecRecent` | active, récepteur `aucun` (jamais envoyée) |
+| 00:58:29 | `WebmailIndisponible`, `WebmailPageErreur` | **actives → e-mails** ; elles inhibent `TauxErreurs5xxEleve` et `LatenceP95Elevee` (règle de la phase 5) |
+| 00:58:39 | `ForceBruteConnexion` | **suppressed** (inhibée par `ImapEnEchecRecent`) |
+| 00:58:49 / 00:58:59 | `ServeurMailIndisponible` (SMTP / IMAP) | **actives → e-mails** |
+| 01:00:38 | (redémarrage de GreenMail) | |
+| 01:05:39 | `ForceBruteConnexion` | **résolue, sans avoir jamais été active** |
+| 01:06:20 | `ImapEnEchecRecent` | résolue (41 s de marge) |
+
+| | Stress de la section 8 (règles d'avant) | `stresscourt` (règles corrigées) |
+|---|---|---|
+| `TauxErreurs5xxEleve` | ❌ muette (99 % d'échecs) | ✅ 2 min après le début du palier de 130 VU |
+| `TraefikAucunServeurSain` | (n'existait pas) | ✅ |
+| `WebmailIndisponible`, `WebmailPageErreur` | ❌ muettes (sondes instables) | ✅ toutes les deux |
+| `ServeurMailIndisponible` | ✅ | ✅ (IMAP et SMTP) |
+| `ForceBruteConnexion` notifiée | ❌ oui (faux positif) | ✅ **non** : inhibée, puis résolue (aucun e-mail) |
+
+La panne elle-même est reproductible : GreenMail cède à 130 VU dans les deux essais, et l'objectif de latence est manqué dès 100 VU (p95 de 1 955 et 2 116 ms).
+
+##### 9.3 Le tas Java de GreenMail enfin mesuré
+
+| Palier (`stresscourt`, 2 essais) | 40 VU | 80 VU | 100 VU | 130 VU |
+|---|---:|---:|---:|---:|
+| Tas utilisé max (sur 640 Mio) | 317 / 368 Mio | 408 / 414 Mio | 529 / 587 Mio | **639 / 639 Mio** |
+| Temps en ramasse-miettes (max) | 0 % | 1 % | 2 % | **98 / 96 %** |
+| CPU GreenMail | 13 / 12 % | 57 / 52 % | 130 / 104 % | 704 / 680 % |
+| `OutOfMemoryError` (test entier) | | | | 91 / 33 |
+
+L'hypothèse de la section 8.4 est désormais **mesurée** : le tas grossit avec la **concurrence**, alors que la boîte est allégée à chaque palier (au plus ~1 300 e-mails). Il passe de 317 à 587 Mio entre 40 et 100 VU, puis sature à 130 VU. G1 passe alors 96 à 98 % du temps en collection de la vieille génération (« G1 Old Generation », capture 54), avant l'`OutOfMemoryError`. Pendant cette tempête de ramasse-miettes, l'agent JMX lui-même ne répond plus : la courbe s'interrompt de 00:57 à 00:59 (capture 54). L'absence de données est alors un symptôme, et la sonde IMAP prend le relais.
+
+##### 9.4 Limites qui demeurent
+
+- **Inhibition** : une vraie force brute pendant une panne IMAP serait masquée. La série `roundcube:connexions_echouees_5m:par_ip` reste visible dans Grafana et Prometheus. La fenêtre de 7 min a été réglée sur une mesure (41 s de marge au second essai) : à réviser si le retard de Loki augmente.
+- **Résolution plus lente** : une alerte fondée sur une proportion se résout quand la proportion repasse au-dessus de 80 %. `WebmailIndisponible` s'est résolue 1 min 40 après le redémarrage, `ServeurMailIndisponible` 2 min 40 après.
+- **Effet de traîne** : à la résolution de `WebmailIndisponible` (01:02:19), `TauxErreurs5xxEleve` n'est plus inhibée, alors que son taux sur 5 min dépasse encore le seuil. Elle redevient active 50 s. Déjà notifiée, elle n'a pas renvoyé d'e-mail.
+- **Canal d'alerte = serveur surveillé** : Alertmanager a tenté ~17 envois entre 00:53 et 00:59, dont ~5 ont échoué (SMTP de GreenMail tombé). Les e-mails acceptés avant la chute ont été effacés par le redémarrage (GreenMail garde tout en mémoire). La boîte ne montre donc que les résolutions (capture 55). Un second canal (webhook) reste la vraie correction.
+
+##### 9.5 Captures
+
+![Alertes pendant l'effondrement](captures/51-prometheus-alertes-effondrement.png)
+*Capture 51 — Prometheus pendant l'effondrement (premier essai, 00:41) : `TauxErreurs5xxEleve` (97 %, calculée au point d'entrée), `TraefikAucunServeurSain` (67 %), sondes en proportion, `ImapEnEchecRecent`, et `ForceBruteConnexion` « firing » côté Prometheus (49 échecs).*
+
+![ForceBruteConnexion inhibée](captures/52-alertmanager-force-brute-inhibee.png)
+*Capture 52 — Alertmanager au même moment, alertes inhibées affichées : `ForceBruteConnexion` (172.30.0.18, l'adresse de k6) est « Inhibited ». `ImapEnEchecRecent` est routée vers `aucun`. `TauxErreurs5xxEleve` et `LatenceP95Elevee` sont inhibées par `WebmailIndisponible` (règle de la phase 5).*
+
+![Tableau Application pendant stresscourt](captures/53-dashboard-application-stresscourt.png)
+*Capture 53 — Tableau Application sur le second essai : jusqu'à 3 000 réponses 5xx/s au point d'entrée (invisibles auparavant dans ce panneau), courbe « Roundcube retiré par Traefik » ; disponibilité de la période : 91,18 %. Les tuiles du haut affichent la dernière valeur, prise après le test.*
+
+![JVM de GreenMail](captures/54-k6-jvm-greenmail.png)
+*Capture 54 — Rangée « Effet sur la plateforme » : tas Java de GreenMail jusqu'à 639 Mio sur 640, puis 95 % du temps en « G1 Old Generation » ; interruption des métriques JVM pendant la tempête de ramasse-miettes.*
+
+![Boîte alertes@ après stresscourt](captures/55-mails-alertes-stresscourt.png)
+*Capture 55 — Boîte `alertes@` après le redémarrage de GreenMail : résolutions de `TraefikAucunServeurSain`, `WebmailPageErreur`, `WebmailIndisponible`, `TauxErreurs5xxEleve` et `ServeurMailIndisponible`, et **aucune** alerte de force brute. Les e-mails d'alerte envoyés avant la chute de GreenMail ont été perdus au redémarrage (voir 9.4).*
+
+##### 9.6 Difficultés
+
+| Problème | Correction |
+|---|---|
+| Inhibition par une source de même fenêtre (5 min) : la force brute est partie 20 s avant la fin de la source | Fenêtre de 7 min, puis nouvel essai : 41 s de marge mesurée |
+| Agent JMX illisible pour l'utilisateur `greenmail` : `ADD --chmod=644` s'applique aussi au dossier qu'il crée | Mode 755 |
+| Tableau Application : le panneau « classes de statut » mesurait encore au niveau du service (503 absents) | Point d'entrée, capture 53 reprise |
+| La capture en direct d'Alertmanager attendait `ForceBruteConnexion`, qui n'arrive qu'en fin de palier (comptage Loki en retard) | Capture déclenchée à l'apparition de l'alerte dans Alertmanager |

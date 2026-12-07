@@ -726,7 +726,7 @@
       "type": "timeseries",
       "id": 11,
       "title": "Requêtes / s par classe de statut",
-      "description": "Inclut les sondes blackbox (une requête toutes les 15 s).",
+      "description": "Point d'entrée « web » de Traefik : inclut les 503 générés par Traefik quand Roundcube est retiré (phase 10), et les sondes blackbox (une requête toutes les 15 s).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -744,7 +744,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (classe) (label_replace(rate(traefik_service_requests_total{service=\"roundcube@file\"}[$__rate_interval]), \"classe\", \"${1}xx\", \"code\", \"(.)..\"))",
+          "expr": "sum by (classe) (label_replace(rate(traefik_entrypoint_requests_total{entrypoint=\"web\"}[$__rate_interval]), \"classe\", \"${1}xx\", \"code\", \"(.)..\"))",
           "legendFormat": "{{classe}}",
           "instant": false,
           "range": true

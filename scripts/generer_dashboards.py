@@ -387,12 +387,13 @@ def application() -> Tableau:
 
     t.ligne("Trafic HTTP (Traefik)")
     t.courbe("Requêtes / s par classe de statut", 12, 9,
-             [cible(f'sum by (classe) (label_replace(rate({req}[$__rate_interval]), "classe", "${{1}}xx", "code", "(.).."))',
-                    "{{classe}}")],
+             [cible(f'sum by (classe) (label_replace(rate(traefik_entrypoint_requests_total{{{ENTREE}}}[$__rate_interval]), '
+                    f'"classe", "${{1}}xx", "code", "(.).."))', "{{classe}}")],
              "reqps", empile=True, min_=0,
              surcharges=[_couleur("2xx", "green"), _couleur("3xx", "blue"), _couleur("4xx", "orange"),
                          _couleur("5xx", "red")],
-             description="Inclut les sondes blackbox (une requête toutes les 15 s).")
+             description="Point d'entrée « web » de Traefik : inclut les 503 générés par Traefik quand Roundcube "
+                         "est retiré (phase 10), et les sondes blackbox (une requête toutes les 15 s).")
     t.courbe("Latence (p50, p95, p99)", 12, 9,
              [cible(f"histogram_quantile(0.50, sum by (le) (rate({dur}[$__rate_interval])))", "p50"),
               cible(f"histogram_quantile(0.95, sum by (le) (rate({dur}[$__rate_interval])))", "p95", "B"),
