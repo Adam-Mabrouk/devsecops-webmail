@@ -30,6 +30,7 @@
     </div>
     <span id="connexion" class="pastille inconnu" title="Flux en direct (Server-Sent Events)">flux</span>
   </header>
+  <div id="bandeau-demo" class="bandeau-demo inconnu" role="status" aria-live="polite">État de la démo…</div>
 
   <!-- ============================================================ démonstration guidée -->
   <main id="onglet-demo" class="onglet-contenu">
@@ -110,6 +111,7 @@
         <div class="actions">
           <button data-action="preparer" data-confirmer="Lancer scripts/demo_soutenance.py --preparer (≈ 5 min) : crée la branche demo-vulnerabilite et sa PR rouge. Ne plus rien pousser ensuite. Continuer ?">Préparer la soutenance</button>
           <button data-rafraichir="preparation" class="secondaire">Revérifier</button>
+          <button data-action="remise-a-zero" class="danger" data-confirmer="Remettre à zéro après répétition ? scripts/remise_a_zero_demo.py ferme les PR de démo et supprime leurs branches, retire le plugin de main s'il y a été fusionné (PR de retrait, ≈ 15 min), réaligne DefectDojo sur main et vide la boîte alertes@. Les résultats de la console sont archivés.">Remettre à zéro après répétition</button>
         </div></header>
       <div class="corps"><div class="resultat" id="r-preparation"></div>
         <aside class="construit"><h3>Ce que fait la préparation</h3>
@@ -118,7 +120,9 @@
             <li>Téléchargement du rapport ZAP du dernier DAST de <code>main</code>.</li>
             <li>Base Trivy mise en cache pour l'analyse en direct.</li>
           </ol>
-          <p>Une heure avant la soutenance. Ensuite, ne plus rien pousser sur GitHub.</p></aside></div>
+          <p>Une heure avant la soutenance. Ensuite, ne plus rien pousser sur GitHub.</p>
+          <h3>Après une répétition</h3>
+          <p>« Remettre à zéro après répétition » lance <code>scripts/remise_a_zero_demo.py</code>. La préparation et la remise à zéro partagent un verrou : elles ne tournent jamais en même temps.</p></aside></div>
       <details class="journal" data-journal="preparation" open><summary>Journal en direct</summary><pre></pre></details>
     </section>
   </main>
@@ -129,7 +133,7 @@
       <header><span class="num">🔒</span><h2>Comment la console est elle-même sécurisée</h2></header>
       <div class="grille-securite">
         <div class="mesure"><h3>Boucle locale uniquement</h3><p>Écoute sur <code>127.0.0.1</code>, non configurable. Tout en-tête <code>Host</code> autre que <code>127.0.0.1</code> ou <code>localhost</code> est refusé (protection contre le DNS rebinding).</p></div>
-        <div class="mesure"><h3>Liste blanche d'actions</h3><p>Sept actions nommées, sans aucun paramètre. Aucune commande libre : chaque commande est une liste d'arguments fixe, lancée sans shell.</p></div>
+        <div class="mesure"><h3>Liste blanche d'actions</h3><p>Huit actions nommées, sans aucun paramètre. Aucune commande libre : chaque commande est une liste d'arguments fixe, lancée sans shell.</p></div>
         <div class="mesure"><h3>Jeton anti-CSRF</h3><p>Jeton aléatoire tiré à chaque démarrage, exigé dans l'en-tête <code>X-Jeton-CSRF</code> de chaque POST, plus contrôle de l'en-tête <code>Origin</code>.</p></div>
         <div class="mesure"><h3>Une analyse à la fois</h3><p>Un verrou par type d'action : un second clic pendant l'exécution reçoit HTTP 409.</p></div>
         <div class="mesure"><h3>Aucun secret affiché</h3><p>Gitleaks en <code>--redact</code> ; les valeurs secrètes de <code>.env</code> et la clé factice de la démo sont masquées dans les journaux, les résultats et les rapports.</p></div>

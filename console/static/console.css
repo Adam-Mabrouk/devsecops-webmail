@@ -160,3 +160,13 @@ pre.extrait { white-space: pre-wrap; word-break: break-all; background: #05080c;
   border-radius: 10px; padding: .6rem .8rem; font: 20px/1.35 Consolas, "Cascadia Mono", monospace; color: #cfe3f5; }
 .etiquette.obligatoire { margin-left: .5rem; color: var(--jaune); border-color: var(--jaune); background: #ffd43b14; }
 table.donnees td:last-child { white-space: nowrap; }
+
+/* bandeau d'état de la démo (sous l'en-tête) */
+.bandeau-demo { position: sticky; top: 4.9rem; z-index: 4; padding: .45rem 1.4rem; font-weight: 800; font-size: 1.15rem; border-bottom: 1px solid var(--bord); }
+.bandeau-demo.pret { background: #51cf6626; color: var(--vert); }
+.bandeau-demo.pret::before { content: "✔ "; }
+.bandeau-demo.en-cours { background: #ffd43b26; color: var(--jaune); }
+.bandeau-demo.en-cours::before { content: "⏳ "; }
+.bandeau-demo.pas-pret { background: #ff6b6b1f; color: var(--rouge); font-weight: 600; }
+.bandeau-demo.pas-pret::before { content: "✘ "; }
+.bandeau-demo.inconnu { color: var(--gris); }

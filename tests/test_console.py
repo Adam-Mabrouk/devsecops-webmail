@@ -130,3 +130,48 @@ def test_ecoute_locale_uniquement():
     assert console.HOTE == "127.0.0.1"
     source = Path(console.__file__).read_text(encoding="utf-8")
     assert "shell=True" not in source and ".innerHTML" not in (console.RACINE / "console" / "static" / "console.js").read_text(encoding="utf-8")
+
+
+def test_preparation_et_remise_partagent_un_verrou(client, monkeypatch):
+    c, jeton = client
+    feu = threading.Event()
+    monkeypatch.setitem(console.ACTIONS, "preparer", ("demo-test", lambda t: feu.wait(5)))
+    monkeypatch.setitem(console.ACTIONS, "remise-a-zero", ("demo-test", lambda t: None))
+    try:
+        assert post(c, "/api/action/preparer", jeton).status_code == 202
+        assert post(c, "/api/action/remise-a-zero", jeton).status_code == 409
+    finally:
+        feu.set()
+
+
+def test_bandeau(monkeypatch):
+    monkeypatch.setattr(console, "TACHES", {})
+    pret = {"points": [{"libelle": "a", "ok": True}]}
+    monkeypatch.setattr(console.CACHE, "obtenir", lambda cle, duree, calcul: pret)
+    assert console.etat_bandeau()["texte"] == "Prêt pour la démo"
+    pret["points"].append({"libelle": "RAM", "ok": False})
+    assert console.etat_bandeau() == {"etat": "pas-pret", "texte": "Pas prêt : 1 point(s) à faire", "details": ["RAM"]}
+    t = console.Tache("demo", "preparer")
+    monkeypatch.setattr(console, "TACHES", {"demo": t})
+    assert console.etat_bandeau()["texte"] == "Préparation en cours"
+    t.action = "remise-a-zero"
+    assert console.etat_bandeau()["texte"] == "Remise à zéro en cours"
+
+
+def test_pipeline_complete_refusee_si_branche_vulnerable(monkeypatch):
+    monkeypatch.setattr(console, "branches_demo_distantes", lambda: ["demo-vulnerabilite"])
+    lances = []
+    monkeypatch.setattr(console, "executer", lambda *a, **k: lances.append(a) or (0, ""))
+    with pytest.raises(RuntimeError, match="demo-vulnerabilite"):
+        console.action_pipeline(console.Tache("pipeline"))
+    assert lances == []
+
+
+def test_etape3_signale_le_run_d_une_autre_pr(monkeypatch):
+    monkeypatch.setattr(console, "lire_etat_demo", lambda: {
+        "pr_vuln": {"number": 29}, "run_vuln": {"id": 1, "url": "u", "sha": "39e8eb4"}})
+    monkeypatch.setattr(console, "infos_pr", lambda n: {"numero": n, "sha": "13db10c"} if n else None)
+    monkeypatch.setattr(console, "gh_json", lambda *a, **k: [])
+    d = console.etat_pipeline()
+    assert d["vulnerable"]["numero"] == 29 and d["vulnerable"]["source"] == "preparation"
+    assert d["vulnerable"]["run_importe"]["conforme"] is False

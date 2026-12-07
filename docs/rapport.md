@@ -1747,7 +1747,7 @@ La console pilote des outils puissants (Docker, `gh`, DefectDojo) : elle est pro
 | Mesure | Mise en œuvre | Vérification |
 |---|---|---|
 | Boucle locale uniquement | `app.run(host="127.0.0.1")`, constante non configurable ; tout en-tête `Host` autre que `127.0.0.1:port` ou `localhost:port` est refusé (DNS rebinding) | `Host: evil.example` → 403 |
-| Liste blanche d'actions | 7 actions nommées (`ACTIONS`), sans paramètre ; chaque commande est une liste d'arguments fixe, `subprocess` sans shell | action inconnue → 404 ; test `test_commandes_sans_shell` |
+| Liste blanche d'actions | 8 actions nommées (`ACTIONS`), sans paramètre ; chaque commande est une liste d'arguments fixe, `subprocess` sans shell | action inconnue → 404 ; test `test_commandes_sans_shell` |
 | Jeton anti-CSRF | Jeton aléatoire de 256 bits par démarrage, exigé dans l'en-tête `X-Jeton-CSRF` de chaque POST (comparaison à temps constant) ; en-tête `Origin` contrôlé | POST sans jeton ou depuis une autre origine → 403 |
 | Une exécution à la fois | Un verrou par type d'action | second clic → 409 |
 | Aucun secret affiché | Gitleaks en `--redact` ; toutes les valeurs secrètes de `.env` (`*PASSWORD*`, `*TOKEN*`, `*KEY*`…), la clé factice de la démo et tout motif de jeton GitHub sont masqués dans les journaux, les résultats, les rapports JSON conservés et les rapports HTML | contrôle des rapports : clé absente |

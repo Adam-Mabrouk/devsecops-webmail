@@ -7,9 +7,9 @@ const JETON = document.querySelector('meta[name="jeton-csrf"]').content;
 const OUVERTURE = Date.now();
 const CLES = ["architecture", "analyse", "pipeline", "dast", "deploiement", "charge", "observee"];
 const ETAPE_DE_TACHE = { analyse: "analyse", pipeline: "pipeline", "zap-prepare": "dast", "zap-local": "dast",
-  k6: "charge", preparer: "preparation" };
+  k6: "charge", demo: "preparation" };
 const ACTION_VERS_TACHE = { "analyse-vulnerable": "analyse", "analyse-corrigee": "analyse", "pipeline-complete": "pipeline",
-  "zap-prepare": "zap-prepare", "zap-local": "zap-local", k6: "k6", preparer: "preparer" };
+  "zap-prepare": "zap-prepare", "zap-local": "zap-local", k6: "k6", preparer: "demo", "remise-a-zero": "demo" };
 const PERIODES = { architecture: 10, analyse: 30, pipeline: 30, dast: 30, deploiement: 60, charge: 15, observee: 10, preparation: 20 };
 const enCours = new Set();
 let etapeCourante = 0;
@@ -184,6 +184,9 @@ function cartePr(pr, titre) {
     el("div", { class: "bloc-titre", text: titre }),
     el("p", {}, el("a", { href: pr.url }, `PR #${pr.numero}`), " ", fusion, " ", horodatage(pr.creee, "ouverte")),
     el("p", { text: pr.titre }),
+    pr.run_importe ? el("p", {}, "Run importé dans DefectDojo : ", el("a", { href: pr.run_importe.url }, `#${pr.run_importe.id}`),
+      " ", pastille(pr.run_importe.conforme, pr.run_importe.conforme ? `commit ${String(pr.run_importe.sha).slice(0, 7)} = tête de la PR`
+        : "run d'une autre PR")) : null,
     el("div", { class: "chiffres" }, chiffre(pr.rouges, "jobs en échec", pr.rouges ? "ko" : "ok"), chiffre(pr.verts, "jobs réussis", "ok")),
     tableau(["Job", "État", "Durée"], pr.jobs.filter((j) => j.conclusion !== "SKIPPED").map((j) =>
       [el("span", {}, el("a", { href: j.url }, j.nom), j.obligatoire ? el("span", { class: "etiquette obligatoire", text: "obligatoire" }) : null),
@@ -191,7 +194,8 @@ function cartePr(pr, titre) {
 }
 function rendrePipeline(d) {
   remplacer("r-pipeline",
-    el("div", { class: "deux-colonnes" }, cartePr(d.vulnerable, "PR vulnérable (préparée)"), cartePr(d.corrigee, "PR corrigée")),
+    el("div", { class: "deux-colonnes" }, cartePr(d.vulnerable, d.vulnerable && d.vulnerable.source === "preparation"
+      ? "PR vulnérable (préparation en cours)" : "PR vulnérable (dernière répétition, non préparée)"), cartePr(d.corrigee, "PR corrigée")),
     el("div", { class: "bloc-titre", text: "Dernières exécutions sur main" }),
     tableau(["Workflow", "Événement", "État", "Durée", "Commit", "Heure"], (d.runs_main || []).map((r) =>
       [el("a", { href: r.url }, r.workflowName), r.event, etatJob(r.status === "completed" ? String(r.conclusion || "").toUpperCase() : "EN_COURS"),
@@ -327,6 +331,16 @@ async function rafraichir(etape) {
   }
 }
 
+// ------------------------------------------------------------------ bandeau « Prêt pour la démo »
+async function majBandeau() {
+  const b = document.getElementById("bandeau-demo");
+  try {
+    const d = await lire("bandeau");
+    b.className = `bandeau-demo ${d.etat}`;
+    b.textContent = d.etat === "pas-pret" ? `${d.texte} — ${d.details.join(" · ")}` : d.texte;
+  } catch (e) { b.className = "bandeau-demo inconnu"; b.textContent = "État de la démo : inconnu"; }
+}
+
 // ------------------------------------------------------------------ flux en direct (SSE)
 function ecouter() {
   const etat = document.getElementById("connexion");
@@ -340,12 +354,13 @@ function ecouter() {
       const pre = document.querySelector(`[data-journal="${etape}"] pre`);
       if (pre) { pre.append(e.ligne + "\n"); pre.scrollTop = pre.scrollHeight; }
     } else if (e.evenement === "debut") {
-      enCours.add(e.tache); majBoutons();
+      enCours.add(e.tache); majBoutons(); majBandeau();
     } else if (e.evenement === "fin") {
       enCours.delete(e.tache); majBoutons();
       const pre = document.querySelector(`[data-journal="${etape}"] pre`);
       if (pre) pre.append(`— ${e.ok ? "terminé" : "ÉCHEC"} en ${duree(e.duree)} —\n`);
       if (etape) rafraichir(etape);
+      majBandeau();
     } else if (e.evenement === "resultat" && etape) {
       rafraichir(etape);
     }
@@ -397,6 +412,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   try { construction = await (await fetch("/api/construction")).json(); rendreConstruction(); } catch (e) { /* encadrés vides */ }
   ecouter();
+  majBandeau();
+  setInterval(majBandeau, 10000);
   afficherEtape(0);
   CLES.slice(1).forEach((c) => rafraichir(c));   // tout est prêt avant d'y arriver
   // Actualisation périodique de l'étape affichée (plus fréquente pendant un test de charge).

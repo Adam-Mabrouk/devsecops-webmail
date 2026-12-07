@@ -36,7 +36,7 @@ Chaque carte montre « Comment c'est construit » : outil et version (lus dans l
 Voir le rapport, § 4.14.3. En résumé :
 
 - écoute sur 127.0.0.1 uniquement, et contrôle de l'en-tête `Host` ;
-- liste blanche de 7 actions, sans aucune commande libre ;
+- liste blanche de 8 actions, sans aucune commande libre ;
 - jeton anti-CSRF et contrôle de l'en-tête `Origin` ;
 - une seule exécution par type d'action ;
 - secrets masqués partout ;

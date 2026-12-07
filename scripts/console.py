@@ -246,8 +246,8 @@ BUS = Bus()
 class Tache:
     """Une action en cours : journal en direct, une seule à la fois par type."""
 
-    def __init__(self, type_: str) -> None:
-        self.type, self.debut, self.lignes, self.fin = type_, time.time(), [], None
+    def __init__(self, type_: str, action: str = "") -> None:
+        self.type, self.action, self.debut, self.lignes, self.fin = type_, action or type_, time.time(), [], None
 
     def journal(self, texte: str) -> None:
         for ligne in masquer(str(texte)).splitlines() or [""]:
@@ -260,13 +260,13 @@ TACHES: dict[str, Tache] = {}
 VERROU_TACHES = threading.Lock()
 
 
-def demarrer(type_: str, fonction: Callable[[Tache], dict | None]) -> bool:
+def demarrer(type_: str, fonction: Callable[[Tache], dict | None], action: str = "") -> bool:
     """Lance `fonction` dans un fil ; False si une tâche du même type tourne déjà."""
     with VERROU_TACHES:
         en_cours = TACHES.get(type_)
         if en_cours and en_cours.fin is None:
             return False
-        tache = TACHES[type_] = Tache(type_)
+        tache = TACHES[type_] = Tache(type_, action)
 
     def corps() -> None:
         ok = True
@@ -287,7 +287,7 @@ def etat_tache(type_: str) -> dict | None:
     t = TACHES.get(type_)
     if not t:
         return None
-    return {"en_cours": t.fin is None, "debut": t.debut, "fin": t.fin, "journal": t.lignes[-200:]}
+    return {"en_cours": t.fin is None, "action": t.action, "debut": t.debut, "fin": t.fin, "journal": t.lignes[-200:]}
 
 
 # ====================================================================== utilitaires
@@ -671,7 +671,7 @@ def infos_pr(numero: int | None) -> dict | None:
     if not numero:
         return None
     pr = gh_json("pr", "view", str(numero), "--repo", DEPOT, "--json",
-                 "number,title,url,state,mergeStateStatus,mergedAt,createdAt,headRefName,statusCheckRollup")
+                 "number,title,url,state,mergeStateStatus,mergedAt,createdAt,headRefName,headRefOid,statusCheckRollup")
     if not pr:
         return None
     jobs, vus = [], set()
@@ -690,7 +690,7 @@ def infos_pr(numero: int | None) -> dict | None:
     return {"numero": pr["number"], "titre": pr["title"], "url": pr["url"], "etat": pr["state"],
             "fusion": pr.get("mergeStateStatus"), "fusionnee": pr.get("mergedAt"), "creee": pr.get("createdAt"),
             "branche": pr.get("headRefName"), "jobs": jobs, "rouges": rouges,
-            "verts": sum(1 for j in jobs if j["conclusion"] == "SUCCESS")}
+            "verts": sum(1 for j in jobs if j["conclusion"] == "SUCCESS"), "sha": pr.get("headRefOid", "")}
 
 
 def derniere_pr(branche: str, etat: str = "all") -> int | None:
@@ -709,11 +709,28 @@ def etat_pipeline() -> dict:
         vuln, corr, runs = f_vuln.result(), f_corr.result(), f_runs.result() or []
     for r in runs:
         r["duree"] = duree_s(r.get("createdAt"), r.get("updatedAt"))
+    if vuln:
+        # PR créée par la préparation en cours (reports/demo/etat.json), sinon la dernière de la
+        # branche (répétition précédente). Le run importé dans DefectDojo doit porter son SHA.
+        vuln["source"] = "preparation" if demo.get("pr_vuln") else "historique"
+        run = demo.get("run_vuln") if demo.get("pr_vuln") else None
+        if run:
+            vuln["run_importe"] = {**run, "conforme": bool(run.get("sha")) and run.get("sha") == vuln.get("sha")}
     return {"vulnerable": vuln, "corrigee": corr, "runs_main": runs, "preparation": demo.get("preparation"),
             "date": iso(time.time())}
 
 
+def branches_demo_distantes() -> list[str]:
+    sortie = sortie_de(["git", "ls-remote", "--heads", "origin", "demo-vulnerabilite"], 30)
+    return [l.split("refs/heads/")[-1] for l in sortie.splitlines() if "refs/heads/" in l]
+
+
 def action_pipeline(tache: Tache) -> None:
+    # Gitleaks analyse l'historique de TOUTES les branches : tant que demo-vulnerabilite existe,
+    # une exécution sur main verrait la clé factice et la gate bloquerait main (vécu le 7/12).
+    if branches_demo_distantes():
+        raise RuntimeError("refusé : la branche demo-vulnerabilite existe sur GitHub, Gitleaks y verrait la clé "
+                           "factice et la pipeline de main serait rouge. Remettre à zéro d'abord.")
     tache.journal("gh workflow run security.yml --ref main (Sécurité → DAST → Publication → déploiement)")
     avant = time.time()
     code, _ = executer(["gh", "workflow", "run", "security.yml", "--repo", DEPOT, "--ref", "main"], tache, 60)
@@ -1073,7 +1090,49 @@ def action_preparer(tache: Tache) -> None:
               "image", "--download-db-only", "--quiet"], tache, 300)
     for cle in ("pipeline", "architecture"):
         CACHE.oublier(cle)
-    BUS.publier({"evenement": "resultat", "tache": "preparer"})
+    BUS.publier({"evenement": "resultat", "tache": "demo"})
+
+
+def archiver_resultats_console() -> str | None:
+    """Résultats de la console (analyse, charge, ZAP local) rangés à part : la console repart vide.
+    Le rapport ZAP préparé (dernier DAST de main) est conservé."""
+    noms = [n for n in ("analyse.json", "charge.json", "pipeline-lancee.json", "zap-local-meta.json", "zap-local")
+            if (DOSSIER / n).exists()]
+    if not noms:
+        return None
+    archive = DOSSIER / f"archive-{datetime.now():%Y%m%d-%H%M%S}"
+    archive.mkdir(parents=True)
+    for n in noms:
+        (DOSSIER / n).rename(archive / n)
+    return archive.name
+
+
+def action_remise(tache: Tache) -> None:
+    tache.journal("1/2  python scripts/remise_a_zero_demo.py (PR et branches de démo, main si le plugin y est, "
+                  "DefectDojo, boîte alertes@, état ; ≈ 15 min si une PR de retrait est nécessaire)")
+    code, _ = executer([sys.executable, "scripts/remise_a_zero_demo.py"], tache, 3600,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+    if code != 0:
+        raise RuntimeError(f"remise_a_zero_demo.py : code {code} (voir le journal)")
+    archive = archiver_resultats_console()
+    tache.journal(f"2/2  Résultats de la console archivés : reports/console/{archive}" if archive
+                  else "2/2  Aucun résultat de la console à archiver")
+    for cle in ("pipeline", "architecture", "preparation", "observee"):
+        CACHE.oublier(cle)
+    BUS.publier({"evenement": "resultat", "tache": "demo"})
+
+
+def etat_bandeau() -> dict:
+    """Bandeau du haut : préparation ou remise à zéro en cours, prêt, ou points à faire."""
+    t = TACHES.get("demo")
+    if t and t.fin is None:
+        texte = "Préparation en cours" if t.action == "preparer" else "Remise à zéro en cours"
+        return {"etat": "en-cours", "texte": texte, "depuis": iso(t.debut)}
+    prep = CACHE.obtenir("preparation", 10, etat_preparation)
+    a_faire = [p["libelle"] for p in prep["points"] if not p["ok"]]
+    if not a_faire:
+        return {"etat": "pret", "texte": "Prêt pour la démo"}
+    return {"etat": "pas-pret", "texte": f"Pas prêt : {len(a_faire)} point(s) à faire", "details": a_faire}
 
 
 # ====================================================================== application Flask
@@ -1084,7 +1143,8 @@ ACTIONS: dict[str, tuple[str, Callable[[Tache], None]]] = {   # liste blanche : 
     "zap-prepare": ("zap-prepare", telecharger_zap),
     "zap-local": ("zap-local", action_zap_local),
     "k6": ("k6", action_k6),
-    "preparer": ("preparer", action_preparer),
+    "preparer": ("demo", action_preparer),          # même verrou : jamais en même temps
+    "remise-a-zero": ("demo", action_remise),
 }
 ETATS: dict[str, tuple[float, Callable[[], dict]]] = {   # lecture seule, mises en cache
     "architecture": (5, etat_architecture),
@@ -1095,9 +1155,10 @@ ETATS: dict[str, tuple[float, Callable[[], dict]]] = {   # lecture seule, mises 
     "charge": (2, etat_charge),
     "observee": (10, etat_observee),
     "preparation": (10, etat_preparation),
+    "bandeau": (0, etat_bandeau),
 }
 TACHES_PAR_ETAPE = {"analyse": ["analyse"], "pipeline": ["pipeline"], "dast": ["zap-prepare", "zap-local"],
-                    "charge": ["k6"], "preparation": ["preparer"]}
+                    "charge": ["k6"], "preparation": ["demo"]}
 MOTIF_RAPPORT = re.compile(r"^[a-z0-9][a-z0-9-]{0,80}\.html$")
 
 
@@ -1153,7 +1214,7 @@ def creer_app(port: int) -> Flask:
         if nom not in ACTIONS:
             abort(404)
         verrou, fonction = ACTIONS[nom]
-        if not demarrer(verrou, fonction):
+        if not demarrer(verrou, fonction, nom):
             return jsonify({"ok": False, "message": "Une exécution de ce type est déjà en cours."}), 409
         return jsonify({"ok": True, "tache": verrou}), 202
 
