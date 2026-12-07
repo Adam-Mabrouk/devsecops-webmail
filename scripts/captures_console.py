@@ -19,6 +19,8 @@ depuis la console, pour que la capture montre leur résultat.
   87-console-securite-observee.png    Étape 7 : vulnérabilités actives, alertes, dernier e-mail
   88-console-preparation.png          Onglet Préparation : checklist
   89-console-securite.png             Onglet Sécurité de la console
+  90-console-pr-preparee.png          Étape 3 après --preparer : PR de la préparation, run importé vérifié par SHA
+  91-console-pret-remise.png          Onglet Préparation : bandeau, checklist, bouton de remise à zéro
 """
 from __future__ import annotations
 
@@ -41,6 +43,8 @@ VUES = {  # numéro -> (fichier, onglet, étape (touche), sélecteur à attendre
     87: ("87-console-securite-observee.png", "demo", 6, "#r-observee .chiffres"),
     88: ("88-console-preparation.png", "preparation", None, "#r-preparation .checklist"),
     89: ("89-console-securite.png", "securite", None, ".grille-securite"),
+    90: ("90-console-pr-preparee.png", "demo", 2, "#r-pipeline table"),
+    91: ("91-console-pret-remise.png", "preparation", None, "#r-preparation .checklist"),
 }
 
 

@@ -1747,7 +1747,7 @@ La console pilote des outils puissants (Docker, `gh`, DefectDojo) : elle est pro
 | Mesure | Mise en œuvre | Vérification |
 |---|---|---|
 | Boucle locale uniquement | `app.run(host="127.0.0.1")`, constante non configurable ; tout en-tête `Host` autre que `127.0.0.1:port` ou `localhost:port` est refusé (DNS rebinding) | `Host: evil.example` → 403 |
-| Liste blanche d'actions | 7 actions nommées (`ACTIONS`), sans paramètre ; chaque commande est une liste d'arguments fixe, `subprocess` sans shell | action inconnue → 404 ; test `test_commandes_sans_shell` |
+| Liste blanche d'actions | 8 actions nommées (`ACTIONS`), sans paramètre ; chaque commande est une liste d'arguments fixe, `subprocess` sans shell | action inconnue → 404 ; test `test_commandes_sans_shell` |
 | Jeton anti-CSRF | Jeton aléatoire de 256 bits par démarrage, exigé dans l'en-tête `X-Jeton-CSRF` de chaque POST (comparaison à temps constant) ; en-tête `Origin` contrôlé | POST sans jeton ou depuis une autre origine → 403 |
 | Une exécution à la fois | Un verrou par type d'action | second clic → 409 |
 | Aucun secret affiché | Gitleaks en `--redact` ; toutes les valeurs secrètes de `.env` (`*PASSWORD*`, `*TOKEN*`, `*KEY*`…), la clé factice de la démo et tout motif de jeton GitHub sont masqués dans les journaux, les résultats, les rapports JSON conservés et les rapports HTML | contrôle des rapports : clé absente |
@@ -1798,6 +1798,23 @@ Tests : `tests/test_console.py`, 12 tests (Host, CSRF, origine, liste blanche, v
 | Trivy ne reconnaît que les fichiers nommés `requirements.txt` | Dépendances de la console dans `console/requirements.txt`, donc analysées en CI |
 | Première analyse Trivy en 70 s (téléchargement de sa base) | Volume `console-trivy-cache`, rempli par la préparation : 2,7 s ensuite |
 | Le profil k6 « charge » dure 5 min | `--vus 20 --duration 30s` passés à k6 : ils remplacent les scénarios du script, que cette phase ne modifie pas |
+
+#### 4.14.6 Après la première répétition : run de la bonne PR, remise à zéro, bandeau
+
+**Bug corrigé dans `scripts/demo_soutenance.py`.** Une préparation lancée le 7 décembre a ouvert la PR #29, mais elle a importé dans DefectDojo le run de l'ancienne PR #21. En cause, `execution()` cherchait le dernier run *terminé* portant le nom de branche `demo-vulnerabilite`. Juste après l'ouverture de la PR, sa pipeline tournait encore, donc le run trouvé était celui de la répétition précédente. Désormais, le SHA du commit de tête de chaque PR (`headRefOid`) est enregistré dans `reports/demo/etat.json`, et c'est lui qui désigne les runs : pipeline rouge de la PR vulnérable, puis DAST de la PR corrigée en mode rapide. Tests : `tests/test_demo_soutenance.py`, qui rejoue l'historique réel (run en cours de la nouvelle PR, run terminé de l'ancienne). Vérifié sur une préparation complète : PR #30, attente de **son** run 47891001786 (commit `c58b6b7`, 2 min 27 s), import de ce run, fusion `BLOCKED`, préparation en 5 min 15 s.
+
+**Console.**
+
+- Étape 3 : elle affiche la PR créée par la préparation (`etat.json`) et le run importé. La pastille est verte si ce run porte le SHA de tête de la PR, et rouge (« run d'une autre PR ») sinon.
+- Bouton **« Remettre à zéro après répétition »** (onglet Préparation, avec confirmation). Il lance `scripts/remise_a_zero_demo.py`, qui retire aussi le plugin de `main` s'il y a été fusionné, puis archive les résultats de la console. Il partage son verrou avec « Préparer la soutenance » : les deux ne tournent jamais en même temps (HTTP 409). Le test a duré 3 min 16 s : PR #30 fermée, branche supprimée, 0 CRITICAL, aucune alerte.
+- **Bandeau** sous l'en-tête, actualisé toutes les 10 s et à chaque fin d'action : « Prêt pour la démo » (checklist entièrement verte), « Préparation en cours », « Remise à zéro en cours », ou « Pas prêt » avec les points à faire.
+- **Garde-fou :** « Déclencher la pipeline complète » est refusé tant que la branche `demo-vulnerabilite` existe sur GitHub. Le 7 décembre, un run de `main` lancé dans ces conditions a vu la clé factice (Gitleaks analyse toutes les branches), et sa gate a bloqué `main` jusqu'à un nouveau lancement.
+
+![Console, PR préparée](captures/90-console-pr-preparee.png)
+*Capture 90 — Étape 3 juste après la préparation : la PR #30 de cette préparation, fusion bloquée, run importé #47891001786 dont le commit `c58b6b7` est bien la tête de la PR ; bandeau « Prêt pour la démo ».*
+
+![Console, prêt et remise à zéro](captures/91-console-pret-remise.png)
+*Capture 91 — Onglet Préparation après `--preparer` : checklist entièrement verte, bandeau « Prêt pour la démo », bouton « Remettre à zéro après répétition ».*
 
 ## 5. Résultats chiffrés
 
@@ -2090,4 +2107,6 @@ Le résultat le plus parlant est la boucle complète : l'observabilité a **dés
 | 87 | [`87-console-securite-observee.png`](captures/87-console-securite-observee.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
 | 88 | [`88-console-preparation.png`](captures/88-console-preparation.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
 | 89 | [`89-console-securite.png`](captures/89-console-securite.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 90 | [`90-console-pr-preparee.png`](captures/90-console-pr-preparee.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
+| 91 | [`91-console-pret-remise.png`](captures/91-console-pret-remise.png) | [4.14 Phase 13 — Console DevSecOps de soutenance](#414-phase-13--console-devsecops-de-soutenance) |
 <!-- /index-captures -->

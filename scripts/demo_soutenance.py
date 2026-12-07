@@ -372,6 +372,12 @@ def a_branche(c: Contexte) -> None:
             info(f"   {ROUGE}{ligne.strip().replace('{{CLE_FACTICE}}', '<clé factice aléatoire>')}{FIN}")
 
 
+def sha_pr(numero: int) -> str:
+    """Commit de tête de la PR : identifie SES exécutions (pull_request), quel que soit le nom
+    de la branche. Une ancienne PR de même branche (répétition précédente) a d'autres runs."""
+    return gh_json("pr", "view", str(numero), "--json", "headRefOid")["headRefOid"]
+
+
 def creer_pr(branche: str, titre_pr: str, corps: str) -> dict:
     existante = pr_ouverte(branche)
     if existante:
@@ -389,16 +395,21 @@ def a_pr(c: Contexte) -> None:
                       "injection SQL dans le plugin `annuaire_demo` et clé d'API factice codée en dur. "
                       "Cette PR doit être **bloquée** par la security gate.\n\n"
                       "🤖 Generated with [Claude Code](https://claude.com/claude-code)")
-        c.etat["pr_vuln"] = {"number": pr["number"], "url": pr["url"], "date": maintenant()}
+        c.etat["pr_vuln"] = {"number": pr["number"], "url": pr["url"], "date": maintenant(),
+                             "sha": sha_pr(pr["number"])}
         c.sauver()
     info(f"PR #{c.etat['pr_vuln']['number']} : {c.etat['pr_vuln']['url']}")
 
 
 def a_pipeline_rouge(c: Contexte) -> None:
     pr = c.etat["pr_vuln"]["number"]
-    run = attendre(lambda: execution("security.yml", BR_VULN, "pull_request"),
-                   "pipeline « Sécurité » de la PR vulnérable", 15)
-    c.etat["run_vuln"] = {"id": run["databaseId"], "url": run["url"], "conclusion": run["conclusion"]}
+    # Run de CETTE PR, désigné par le SHA de son commit de tête : le nom de branche ne suffit
+    # pas, le dernier run terminé de demo-vulnerabilite peut être celui d'une PR précédente.
+    sha = c.etat["pr_vuln"].setdefault("sha", sha_pr(pr))
+    run = attendre(lambda: execution("security.yml", BR_VULN, "pull_request", sha),
+                   f"pipeline « Sécurité » de la PR vulnérable #{pr} (commit {sha[:7]})", 15)
+    c.etat["run_vuln"] = {"id": run["databaseId"], "url": run["url"], "conclusion": run["conclusion"],
+                          "sha": run["headSha"]}
     c.sauver()
     afficher_checks(pr)
     (ok if run["conclusion"] == "failure" else ko)(f"conclusion : {run['conclusion']} ({run['url']})")
@@ -446,7 +457,8 @@ def a_correction(c: Contexte) -> None:
                   "- Clé d'API : lue dans l'environnement (`ANNUAIRE_API_KEY`) ; la clé factice publiée "
                   "dans la PR vulnérable est révoquée et sa branche supprimée.\n\n"
                   "🤖 Generated with [Claude Code](https://claude.com/claude-code)")
-    c.etat["pr_corr"] = {"number": pr["number"], "url": pr["url"], "date": maintenant()}
+    c.etat["pr_corr"] = {"number": pr["number"], "url": pr["url"], "date": maintenant(),
+                         "sha": sha_pr(pr["number"])}
     c.sauver()
     ok(f"PR #{pr['number']} ouverte : {pr['url']} — la pipeline démarre")
 
@@ -533,7 +545,8 @@ def a_dast(c: Contexte) -> None:
         run = attendre(lambda: execution("deploy-dast.yml", "main", "workflow_run", sha),
                        "Sécurité puis Déploiement et DAST sur main", 25)
     else:   # DAST déjà exécutée sur la PR de correction (pull_request), même code
-        run = execution("deploy-dast.yml", BR_CORR, "pull_request")
+        sha_corr = c.etat["pr_corr"].setdefault("sha", sha_pr(c.etat["pr_corr"]["number"]))
+        run = execution("deploy-dast.yml", BR_CORR, "pull_request", sha_corr)
     if run:
         c.etat["run_dast"] = {"id": run["databaseId"], "url": run["url"]}
         c.sauver()
