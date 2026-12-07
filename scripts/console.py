@@ -26,7 +26,7 @@ Sécurité de la console elle-même (voir docs/console.md) :
   - aucun secret affiché : Gitleaks en --redact, et toute valeur secrète de .env (ou la clé
     factice de la démo) est masquée dans les journaux, les résultats et les rapports.
 
-Dépendances : Flask (scripts/requirements-console.txt) et PyYAML ; gh, git, docker dans le PATH.
+Dépendances : Flask (console/requirements.txt) et PyYAML ; gh, git, docker dans le PATH.
 """
 from __future__ import annotations
 
