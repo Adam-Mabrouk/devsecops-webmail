@@ -518,3 +518,88 @@ Premier palier hors objectifs (p95 ≥ 800 ms ou erreurs ≥ 1 %) : 100 VU
 ![JVM de GreenMail](captures/54-k6-jvm-greenmail.png)
 
 ![Boîte alertes@ après stresscourt](captures/55-mails-alertes-stresscourt.png)
+
+## Phase 10 bis — Conformité au cahier des charges
+
+### Livraison continue (7 décembre, commit `6a6008c`)
+
+| Étape | Début → fin (UTC) | Durée |
+|---|---|---|
+| Sécurité (push sur `main`) | 09:26:56 → 09:28:55 | 2 min |
+| Déploiement et DAST (`workflow_run`) | 09:28:59 → 09:33:26 | 4 min 27 s |
+| Publication de l'image (`workflow_run`) : push `:6a6008c…`, `:main`, cosign sign + verify | 09:33:30 → 09:34:49 | 1 min 19 s |
+| Agent : détection de l'empreinte `sha256:811aae32…`, signature valide, déploiement | 09:34:47 → 09:34:53 | 6 s |
+| Agent : attente 20 s + 6 sondes → **6/6, santé OK** | 09:34:53 → 09:36:11 | 1 min 18 s |
+| **Total, du push à la production** | 09:26:56 → 09:36:11 | **9 min 15 s** |
+
+Retour arrière (`variante=demo-cassee`, image signée dont la base est injoignable) : publication 09:36:32 → 09:37:48 ; détection 09:38:12 ; déploiement 09:38:16 ; **sondes 0/6** à 09:39:52 → **RETOUR ARRIÈRE** ; version saine de nouveau validée (6/6) à 09:41:13. L'empreinte refusée est mise sur liste noire.
+
+```text
+2026-12-07T09:38:12Z nouvelle version : ghcr.io/adam-mabrouk/devsecops-webmail/webmail-roundcube:main -> sha256:e155de9c…
+2026-12-07T09:38:14Z signature valide (https://github.com/Adam-Mabrouk/devsecops-webmail/.github/workflows/publication.yml@refs/heads/main)
+2026-12-07T09:38:16Z déploiement de 6a6008c (précédente : …webmail-roundcube@sha256:811aae32…)
+2026-12-07T09:39:52Z sondes après déploiement : 0/6 réussies -> ÉCHEC
+2026-12-07T09:39:52Z RETOUR ARRIÈRE vers …webmail-roundcube@sha256:811aae32…
+2026-12-07T09:41:13Z sondes après retour arrière : 6/6
+```
+
+### Incidents : issues GitHub automatiques (Roundcube arrêté de 09:41:32 à 09:44:12)
+
+| Issue | Alerte | Ouverte | Fermée | Durée |
+|---|---|---|---|---:|
+| #12 | WebmailPageErreur (version cassée) | 09:40:47 | 09:48:46 | 8 min |
+| #13 | BudgetErreurConsommationRapide | 09:43:18 | 09:44:19 | 1 min |
+| #14 | TraefikAucunServeurSain | 09:43:21 | 09:47:20 | 4 min |
+| #15 | ConteneurArrete | 09:43:46 | 09:44:45 | 1 min |
+| #16 | WebmailIndisponible | 09:44:01 | 09:49:00 | 5 min |
+| #17 | BudgetErreurConsommationRapide (série k6 périmée, corrigé) | 09:48:19 | 09:49:18 | 1 min |
+| #18 | TauxErreurs5xxEleve (fin d'inhibition, effet de traîne) | 09:49:06 | 09:50:05 | 1 min |
+
+### Expérience utilisateur (parcours synthétique, période 09:20 → 10:00)
+
+| Étape | Durée au repos | Durée max (panne) |
+|---|---:|---:|
+| Connexion | 276–327 ms | 2,53 s |
+| Boîte de réception | 381–428 ms | 439 ms |
+| Ouverture d'un e-mail | 346–374 ms | 383 ms |
+| Envoi d'un e-mail | 329–345 ms | — |
+
+Parcours : 24 réussis, 6 échoués ; Apdex sur 1 h : 0,79 (panne comprise) ; taux de consommation du budget jusqu'à 74× sur 5 min ; SLI « 30 jours » de 84 % (historique de quelques heures seulement).
+
+### Tests automatisés
+
+| Suite | Tests | Résultat |
+|---|---:|---|
+| pytest (scripts, agent, webhook, synchronisation, cohérence) | 47 | ✅ |
+| promtool `test rules` (alertes, expérience, anomalies) | 3 fichiers | ✅ |
+| amtool (configuration + 3 routages) | 4 | ✅ |
+| Semgrep `--test` (règles maison) | 1 fichier | ✅ |
+| Test fonctionnel du webmail (pile dans le runner) | 3 | ✅ |
+
+Job « Tests » sur la PR #19 : 2 min 19 s. Protection de `main` : checks obligatoires « Security gate (politique de blocage) » et « Tests ».
+
+### Captures
+
+![Publication de l'image](captures/56-github-publication.png)
+
+![Paquet ghcr.io](captures/57-ghcr-paquet.png)
+
+![Rangée Livraison continue](captures/58-dashboard-application-livraison.png)
+
+![Annotations de déploiement](captures/59-dashboard-application-disponibilite-annotations.png)
+
+![Expérience utilisateur](captures/60-dashboard-experience-utilisateur.png)
+
+![Anomalies](captures/61-dashboard-application-anomalies.png)
+
+![Prévision de saturation](captures/62-dashboard-infrastructure-prevision.png)
+
+![E-mail avec runbook](captures/63-mail-alerte-runbook.png)
+
+![Issue d'incident](captures/64-github-issue-incident.png)
+
+![Issues d'incident](captures/65-github-issues-incidents.png)
+
+![Job Tests](captures/66-github-job-tests.png)
+
+![Protection de main](captures/67-github-protection-main.png)

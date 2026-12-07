@@ -35,14 +35,18 @@ Copy-Item .env.example .env   # puis adapter les valeurs
 ```powershell
 # 1. Application (crée le réseau webmail-net) : Traefik -> Roundcube, PostgreSQL, GreenMail
 docker compose -f docker-compose.app.yml up -d --build --wait
-# 2. Observabilité
-docker compose -f docker-compose.observability.yml up -d --wait
+# 2. Observabilité (+ parcours synthétique chaque minute, webhook des issues d'incident)
+docker compose -f docker-compose.observability.yml up -d --build --wait
 # 3. Gestion des vulnérabilités : DefectDojo + exporter de métriques de sécurité (≈ 1,5 Gio de RAM)
 docker compose -f docker-compose.security.yml up -d --wait
 python scripts/sync_defectdojo.py --init-lecteur   # une fois : compte de l'exporter (jeton écrit dans .env)
 docker compose -f docker-compose.security.yml up -d security-exporter
-python scripts/sync_defectdojo.py                  # importe les rapports des dernières exécutions sur main
+python scripts/sync_defectdojo.py                  # import manuel ; le conteneur defectdojo-sync le fait toutes les 5 min
+# 4. Livraison continue : agent qui déploie les images signées publiées sur ghcr.io (retour arrière automatique)
+docker compose -f docker-compose.deploiement.yml up -d --build --wait
 ```
+
+`GITHUB_TOKEN` (`.env` uniquement, jamais dans le dépôt) sert à `defectdojo-sync` (lecture des artefacts) et à `incidents-github` (issues). Jeton recommandé : à granularité fine, limité à ce dépôt, Actions en lecture et Issues en lecture/écriture.
 
 ### Tests de charge (k6)
 
@@ -67,7 +71,7 @@ k6 tourne dans un conteneur (`grafana/k6`) et envoie ses métriques à Prometheu
 
 Les interfaces d'administration ne sont publiées que sur `127.0.0.1`.
 
-Arrêt : `docker compose -f docker-compose.security.yml down`, `docker compose -f docker-compose.observability.yml down`, puis `docker compose -f docker-compose.app.yml down` (ajouter `-v` pour effacer les données).
+Arrêt : `docker compose -f docker-compose.deploiement.yml down`, `docker compose -f docker-compose.security.yml down`, `docker compose -f docker-compose.observability.yml down`, puis `docker compose -f docker-compose.app.yml down` (ajouter `-v` pour effacer les données).
 
 Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir ci-dessous).
 
@@ -77,12 +81,14 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 |---|---|
 | `app/` | Roundcube : Dockerfile, configuration, plugin vulnérable de démonstration |
 | `traefik/` | Reverse proxy devant Roundcube : métriques HTTP, traces, logs d'accès JSON |
-| `.github/workflows/` | Pipelines CI/CD (`security.yml`, `deploy-dast.yml`) |
+| `.github/workflows/` | Pipelines CI/CD (`security.yml` avec le job « Tests », `deploy-dast.yml`, `publication.yml`) |
+| `deploiement/` | Agent de déploiement (mode pull, cosign, sondes, retour arrière) et image volontairement cassée de démonstration |
+| `tests/` | Tests pytest des scripts et test fonctionnel du webmail (job « Tests ») |
 | `security/` | Règles Semgrep, configuration Gitleaks, ZAP et seuils de la politique de blocage |
 | `scripts/` | `generer_dashboards.py` (tableaux de bord Grafana), `captures.py` (captures d'écran), `captures_github.py` (captures des pages GitHub Actions et des pull requests), `demo_alertes.py` (démonstration des alertes), `security_gate.py` (politique de blocage), puis `upload_defectdojo.py` |
-| `observability/` | Prometheus, Alertmanager, blackbox, Loki, Alloy, Tempo, OTel Collector, Grafana |
-| `load-tests/k6/` | Scénarios de test de charge |
-| `docs/` | Architecture, configurations, scénario de démonstration, résultats |
+| `observability/` | Prometheus (seuils fixes, expérience utilisateur, anomalies), Alertmanager, webhook `incidents-github`, blackbox, Loki, Alloy, Tempo, OTel Collector, Grafana |
+| `load-tests/k6/` | Scénarios de test de charge et parcours synthétique continu |
+| `docs/` | Architecture, configurations, scénario de démonstration, résultats, rapport, **conformité au cahier des charges**, runbooks |
 
 ## Avancement
 
@@ -98,12 +104,13 @@ Les autres fichiers `docker-compose.*.yml` sont ajoutés au fil des phases (voir
 | 8 | DAST (ZAP baseline + scan authentifié, CSP, cookies SameSite) | ✅ |
 | 9 | DefectDojo (import des rapports, exporter Prometheus, dashboard Sécurité, alertes vulnérabilité critique et exception qui expire) | ✅ |
 | 10 | Tests de charge (k6 : 4 profils, remote write Prometheus, tableau de bord, smoke en CI ; sondes IMAP/SMTP applicatives) | ✅ |
+| 10 bis | Conformité au cahier des charges : livraison continue (image signée, agent, retour arrière), synchronisation DefectDojo automatique, expérience utilisateur (Apdex, SLO 99 %), anomalies, runbooks et issues d'incident, job « Tests » obligatoire, `docs/conformite.md` | ✅ |
 | 11 | Scénario de démonstration | ⏳ |
 | 12 | Documentation finale | ⏳ |
 
 ## Pipeline de sécurité
 
-`.github/workflows/security.yml` s'exécute à chaque push, à chaque pull request vers `main` et chaque lundi : Gitleaks, Semgrep, Trivy fs et Trivy image en parallèle, puis `security-gate` applique `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement) et écrit un tableau récapitulatif dans le Job Summary. Les risques acceptés sont dans `security/exceptions.yml` (justification, responsable, expiration). `main` est protégée : pull request obligatoire et check « Security gate » vert exigé, administrateurs compris.
+`.github/workflows/security.yml` s'exécute à chaque push, à chaque pull request vers `main` et chaque lundi : Gitleaks, Semgrep, Trivy fs et Trivy image en parallèle, puis `security-gate` applique `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement) et écrit un tableau récapitulatif dans le Job Summary. Les risques acceptés sont dans `security/exceptions.yml` (justification, responsable, expiration). `main` est protégée : pull request obligatoire et checks « Security gate » et « Tests » verts exigés, administrateurs compris. Après la gate et la DAST sur `main`, `publication.yml` publie l'image signée sur ghcr.io, que l'agent de déploiement installe.
 
 ```powershell
 gh run list --workflow security.yml          # dernières exécutions

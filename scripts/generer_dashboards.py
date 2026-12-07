@@ -315,16 +315,19 @@ def infrastructure() -> Tableau:
                                   "DisqueBientotPlein.")
     t.courbe("Mémoire : projection à 2 h rapportée à la limite", 12, 8,
              [cible(f"100 * max by ({SVC}) (predict_linear(container_memory_working_set_bytes{{{SVC}!=\"\"}}[1h], 2 * 3600)) "
-                    f"/ max by ({SVC}) (container_spec_memory_limit_bytes{{{SVC}!=\"\"}} > 0)", f"{{{{{SVC}}}}}"),
+                    f"/ max by ({SVC}) (container_spec_memory_limit_bytes{{{SVC}!=\"\"}} > 0) "
+                    f"and on ({SVC}) min by ({SVC}) (time() - container_start_time_seconds{{{SVC}!=\"\"}}) > 3600",
+                    f"{{{{{SVC}}}}}"),
               cible('100 * predict_linear(jvm_memory_used_bytes{job="greenmail-jvm", area="heap"}[30m], 3600) '
                     '/ on (instance) jvm_memory_max_bytes{job="greenmail-jvm", area="heap"}',
                     "Tas Java GreenMail (projection à 1 h)", "B")],
              "percent", min_=0, max_=200, legende_droite=True,
              description="Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes "
                          "MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu). Axe borné "
-                         "à 200 % : au démarrage d'un conteneur, la montée normale de sa mémoire donne des "
-                         "projections de plusieurs milliers de % (les alertes l'ignorent : elles exigent "
-                         "en plus un usage réel au-delà de 60 % de la limite).")
+                         "à 200 %. Seuls les conteneurs démarrés depuis plus d'une heure sont projetés : avant, la "
+                         "tendance d'une heure contient la montée normale du démarrage et donne des projections de "
+                         "plusieurs milliers de % (les alertes l'ignorent : elles exigent en plus un usage réel "
+                         "au-delà de 60 % de la limite).")
     _ligne_seuil(t.panneaux[-1], 100)
 
     t.ligne("Conteneurs (cAdvisor)")

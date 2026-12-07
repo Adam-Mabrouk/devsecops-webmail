@@ -18,10 +18,14 @@ flowchart TB
         dast --> gate2{gate DAST<br/>profil dast}
         gate & gate2 -->|SARIF| cs[Onglet Security]
         gate -.->|check obligatoire| pr[Fusion de la PR]
+        tests["Job Tests<br/>pytest · promtool · amtool · Semgrep --test · test fonctionnel"] -.->|check obligatoire| pr
+        gate2 -->|réussite sur main| pub["publication.yml<br/>image signée (cosign, OIDC)"]
+        pub --> ghcr[(ghcr.io)]
+        issues[Issues « incident »]
     end
 
     subgraph secu[Pile sécurité — docker-compose.security.yml]
-        sync[scripts/sync_defectdojo.py] -->|reimport-scan| dd[("DefectDojo<br/>127.0.0.1:8081")]
+        sync["defectdojo-sync<br/>(toutes les 5 min)"] -->|reimport-scan| dd[("DefectDojo<br/>127.0.0.1:8081")]
         dd -->|API, compte non admin| exp[security-exporter]
     end
     gh -->|artefacts, gh run download| sync
@@ -33,14 +37,25 @@ flowchart TB
     end
     zap[ZAP local] -.->|attaque| tr
     k6[k6] -.->|charge| tr
+    synth["Parcours synthétique k6<br/>connexion → boîte → ouverture → envoi, 1 / min"] --> tr
+
+    subgraph deploiement[Livraison — docker-compose.deploiement.yml]
+        agent["Agent de déploiement<br/>(pull, cosign verify, sondes, retour arrière)"] --> proxy[docker-socket-proxy<br/>réseau interne]
+    end
+    ghcr -->|nouvelle empreinte de :main| agent
+    proxy -->|docker compose up roundcube| rc
 
     subgraph obs[Pile observabilité — 127.0.0.1]
         prom[(Prometheus)]
         loki[(Loki)]
         tempo[(Tempo)]
-        graf[Grafana<br/>Infrastructure · Application · Sécurité]
+        graf[Grafana<br/>Infrastructure · Application · Sécurité<br/>Tests de charge · Expérience utilisateur]
         am[Alertmanager]
+        inc[incidents-github]
     end
+    synth -->|remote write : Apdex, SLO| prom
+    agent -->|annotations| graf
+    am -->|critical| inc -->|API GitHub| issues
     tr -->|métriques| prom
     tr -->|traces OTLP| otel[OTel Collector] --> tempo
     app -->|logs| alloy[Alloy] --> loki
@@ -54,9 +69,10 @@ flowchart TB
 | Réseau | Contenu | Exposition |
 |---|---|---|
 | `webmail-net` (172.30.0.0/24) | Traefik, Roundcube, PostgreSQL, GreenMail, pile d'observabilité, security-exporter | Webmail sur 8080 ; tout le reste sur `127.0.0.1` |
+| `deploiement-interne` (interne, sans accès extérieur) | Agent de déploiement ↔ docker-socket-proxy (POST autorisé, `exec` et `build` interdits) | Aucune |
 | `defectdojo-net` | DefectDojo (nginx, uWSGI, Celery, PostgreSQL, Valkey), security-exporter | Interface DefectDojo sur `127.0.0.1:8081` |
 
-Ordre de démarrage : `docker-compose.app.yml` (crée `webmail-net`), puis `docker-compose.observability.yml`, puis `docker-compose.security.yml`.
+Ordre de démarrage : `docker-compose.app.yml` (crée `webmail-net`), puis `docker-compose.observability.yml`, puis `docker-compose.security.yml`, puis `docker-compose.deploiement.yml`.
 
 ## Choix techniques
 
@@ -223,7 +239,7 @@ flowchart LR
 - **DefectDojo comme registre, Prometheus comme signal** : DefectDojo garde le détail (historique des imports, déduplication, cycle de vie de chaque vulnérabilité, acceptations de risque). Prometheus ne reçoit que des compteurs. Les vulnérabilités suivent ainsi exactement le même chemin que les métriques de production : tableau de bord, règle d'alerte, Alertmanager, e-mail. Il n'y a pas de seconde chaîne de notification à maintenir dans DefectDojo.
 - **`reimport-scan` dans un test stable plutôt qu'un nouvel import à chaque exécution** : un import par exécution créerait des centaines de doublons à chaque pipeline. Le réimport dans le même test (un par outil) garde l'historique, déduplique, clôture ce qui a disparu et réactive ce qui revient. La courbe « Évolution par sévérité » montre ainsi des marches qui correspondent à de vrais changements.
 - **Une seule source pour les exceptions** : `security/exceptions.yml` reste la référence, relue en PR et appliquée par la gate. DefectDojo en reçoit une copie (acceptations de risque) pour que ses compteurs soient cohérents avec la gate, et l'exporter la lit directement pour l'alerte d'expiration. L'alerte à 7 jours prévient avant que la gate ne bloque de nouveau.
-- **Import tiré depuis le poste, pas poussé par la CI** : DefectDojo n'est publié que sur `127.0.0.1`. Plutôt que de l'exposer sur Internet pour un runner GitHub, le script local télécharge les artefacts (`gh run download`). En production, DefectDojo serait sur le réseau interne et un runner auto-hébergé appellerait l'API à la fin de chaque pipeline, avec le même script.
+- **Import tiré depuis le poste, pas poussé par la CI** : DefectDojo n'est publié que sur `127.0.0.1`. Plutôt que de l'exposer sur Internet pour un runner GitHub, le conteneur `defectdojo-sync` (phase 10 bis) interroge l'API GitHub toutes les 5 min et télécharge les artefacts des nouvelles exécutions de `main`. En production, DefectDojo serait sur le réseau interne et un runner auto-hébergé appellerait l'API à la fin de chaque pipeline, avec le même script.
 - **Exporter dédié, en tâche de fond** : les sources sont interrogées toutes les 60 s (DefectDojo) ou 5 min (GitHub), indépendamment des requêtes de Prometheus. Un tableau de bord ouvert ne multiplie donc pas les appels aux API, et une source lente ne fait pas échouer la collecte. L'exporter est le seul conteneur relié aux deux réseaux : Prometheus ne voit pas DefectDojo.
 - **API GitHub sans jeton** : le dépôt est public, et aucun secret GitHub ne réside sur le poste de supervision. Les requêtes conditionnelles (`ETag`) restent largement sous la limite de 60 requêtes par heure.
 - **Surveiller la surveillance** : l'alerte `SourceSecuriteInjoignable` évite qu'un tableau de bord figé passe pour un état « tout va bien ».
@@ -236,3 +252,30 @@ flowchart LR
 - **Checks fonctionnels obligatoires** (`checks > 99 %`) : Roundcube renvoie ses pages d'erreur en HTTP 200 ; un test fondé sur les seuls codes HTTP ne voit pas la panne.
 - **Sondes applicatives** (`imap_capability`, `smtp_ehlo`) plutôt que des sondes TCP : un port ouvert ne prouve pas que le service répond (constaté pendant le stress).
 - **Sonde de contenu** (`http_webmail_contenu`) plutôt qu'un simple code HTTP : Roundcube renvoie sa page d'erreur de base de données en HTTP 200 ; la sonde exige le formulaire de connexion.
+
+### Conformité au cahier des charges (phase 10 bis)
+
+```mermaid
+flowchart LR
+    gate{Security gate} --> dast{Gate DAST} -->|succès sur main| pub[publication.yml]
+    pub -->|même image que celle analysée par Trivy| ghcr[(ghcr.io :SHA, :main)]
+    pub -->|cosign sign, OIDC GitHub| rekor[(Sigstore / Rekor)]
+    ghcr -->|toutes les 60 s : empreinte de :main| agent[Agent de déploiement]
+    agent -->|cosign verify : identité du workflow de main| rekor
+    agent -->|compose up roundcube| rc[Roundcube]
+    agent -->|sondes blackbox 6 × 10 s| bb[blackbox]
+    bb -->|< 5/6 ou dernière en échec| agent
+    agent -->|retour arrière + liste noire| rc
+    agent -->|annotation| graf[Grafana]
+```
+
+- **Construire une fois, promouvoir** : l'image publiée est l'archive exacte que Trivy a analysée dans `security.yml` (artefact `image-webmail`). La publication ne reconstruit pas : ce qui est déployé est ce qui a été scanné, puis attaqué par ZAP. L'enchaînement `workflow_run` vérifie que les trois exécutions portent sur le même commit.
+- **Mode pull, sans runner auto-hébergé** : un runner auto-hébergé attaché à un dépôt public exécuterait le code des pull requests de n'importe qui sur le poste. L'agent ne reçoit rien : il lit le registre (lecture anonyme, paquet public), comme le ferait Argo CD ou Flux. Aucun port entrant n'est ouvert.
+- **Signature sans clé (cosign keyless)** : le certificat est émis pour l'identité OIDC du workflow `publication.yml` sur `refs/heads/main`. Il n'y a aucune clé privée à stocker. L'agent refuse une image poussée par un autre chemin, même avec un jeton volé (alerte `SignatureImageRefusee`).
+- **Santé jugée par les mêmes sondes que la supervision** (contenu de la page de connexion, pas seulement le code HTTP) : 6 sondes à 10 s, au moins 5 réussies **et** la dernière réussie. Une version refusée est mise sur liste noire, pour ne pas boucler entre déploiement et retour arrière.
+- **Accès à Docker par un proxy sur réseau interne** : l'agent n'a jamais le socket Docker. Le proxy autorise la création et le démarrage de conteneurs (nécessaires à `compose up`), mais pas `exec` ni `build`. Risque résiduel accepté pour une plateforme de démonstration. En production : un orchestrateur avec un contrôle d'admission vérifiant les signatures.
+- **Parcours synthétique plutôt que des sondes seules** : une sonde vérifie qu'une page répond ; le parcours vérifie qu'un utilisateur peut **se connecter, lire et envoyer** un e-mail. C'est lui qui définit le SLI du SLO à 99 %. Les alertes de budget d'erreur suivent la méthode multi-fenêtres du *Site Reliability Workbook* : elles réagissent vite à une panne franche (2 % du budget en 1 h), sans réveiller pour une erreur isolée.
+- **Apdex par étape** : un score unique masquerait une étape lente. Le seuil T = 0,5 s correspond aux mesures de référence (0,3–0,45 s par étape au repos).
+- **Anomalies par référence dynamique, en plus des seuils fixes** : un seuil fixe (latence > 1 s) ne voit pas une dérive de 0,2 à 0,8 s, ni un trafic anormalement bas. Le score z compare à l'heure qui précède, **décalée de 15 min** pour qu'une anomalie ne contamine pas sa propre référence. Un plancher d'écart-type évite les faux positifs sur un trafic constant. `predict_linear` annonce la saturation (disque, mémoire, tas Java) avant qu'elle n'arrive ; elle ne réagit qu'au-delà d'un taux d'occupation réel, pour ignorer la montée normale au démarrage.
+- **Issues GitHub pour les alertes critical seulement** : un incident a besoin d'un endroit où consigner le diagnostic et les actions, et d'un second canal indépendant du serveur mail surveillé. Les warnings restent dans les e-mails pour ne pas noyer les issues. L'empreinte de l'alerte est écrite dans l'issue : le webhook est sans état et retrouve l'issue après un redémarrage.
+- **Tests de la plateforme elle-même** : les règles d'alerte, le routage et les scripts de décision (gate, agent, webhook) sont du code. Un défaut y rend la plateforme aveugle sans bruit, ce qu'ont montré les phases 5 et 10. Le job « Tests » est donc un check obligatoire, au même titre que la security gate.

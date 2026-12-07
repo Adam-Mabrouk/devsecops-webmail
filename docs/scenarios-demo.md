@@ -68,3 +68,21 @@ Prérequis : piles app et observability démarrées, `.env` complet. Prévoir en
 | 10 | `python scripts/captures.py --sans-trafic --seulement k6` (puis `alerte-mail`, `mail-latence` au bon moment) | Captures 37 à 45 |
 
 En CI : job « Test de charge k6 (smoke) » de `deploy-dast.yml` (Job Summary et artefact `k6-smoke`).
+
+## Démonstration de la phase 10 bis (livraison continue, expérience utilisateur, incidents)
+
+Prérequis : les quatre piles démarrées (app, observability, security, deploiement), `GITHUB_TOKEN` et `SYNTHETIQUE_PASSWORD` dans `.env`.
+
+| Étape | Action | Ce qu'on observe |
+|---|---|---|
+| 1 | Fusionner une PR (checks « Security gate » et « Tests » verts) | `gh run list` : Sécurité → Déploiement et DAST → Publication de l'image, enchaînés automatiquement |
+| 2 | `docker compose -f docker-compose.deploiement.yml logs -f agent-deploiement` | Nouvelle empreinte, signature valide, déploiement, « sondes 6/6 → santé OK » ; annotation violette dans Grafana |
+| 3 | `gh workflow run publication.yml --ref main -f variante=demo-cassee` | Image signée mais cassée : sondes 0/6, **RETOUR ARRIÈRE**, alerte `DeploiementAnnule` ; issue `WebmailPageErreur` ouverte puis fermée |
+| 4 | Grafana → « Expérience utilisateur » | Durée de chaque étape, Apdex, budget d'erreur |
+| 5 | `docker compose -f docker-compose.app.yml stop roundcube`, attendre ~3 min | E-mails critical avec le bouton « Procédure (runbook) » ; issues GitHub `incident` (`gh issue list --label incident`) |
+| 6 | `docker compose -f docker-compose.app.yml start roundcube` | E-mails `[RÉSOLU]`, issues commentées puis fermées automatiquement (~5 min) |
+| 7 | `python scripts/captures.py --sans-trafic --seulement livraison,experience,anomalies,mail-runbook --depuis <ms> --jusqua <ms>` puis `python scripts/captures_github.py --phase10bis <exécution> --issue <n> --run-tests <exécution>` | Captures 56 à 67 |
+
+Après la démonstration, l'étiquette `main` du registre pointe sur l'image cassée (refusée par l'agent, sur liste noire) jusqu'à la prochaine publication normale.
+
+Tests en local : `python -m pytest tests` ; test fonctionnel : définir `WEBMAIL_URL=http://localhost:8080`, `WEBMAIL_UTILISATEUR`, `WEBMAIL_MOT_DE_PASSE`, puis `python -m pytest tests/fonctionnel`.

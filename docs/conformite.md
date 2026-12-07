@@ -27,7 +27,7 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 | 4 | Collecter et analyser les métriques techniques et applicatives | `observability/prometheus/prometheus.yml` : Traefik, cAdvisor, node_exporter, blackbox, JVM GreenMail, Tempo, k6, sécurité ; règles d'enregistrement | 01, 05, 06 | ✅ |
 | 5 | Mesurer l'expérience utilisateur et les performances | Parcours synthétique, Apdex, SLO 99 % et budget d'erreur (`observability/prometheus/experience.rules.yml`) ; tests de charge k6 (`load-tests/k6/scenario.js`, `scripts/test_charge.py`) | 60, 39–42, 46, 47 | ✅ |
 | 6 | Détecter les anomalies et générer des alertes en cas d'incident | Seuils fixes (`alert.rules.yml`) ; référence dynamique et `predict_linear` (`anomalies.rules.yml`) ; Alertmanager → e-mail + issue GitHub (`observability/incidents-github/`) ; runbooks (`docs/runbooks/`) | 08, 09, 11, 61, 62, 63, 64, 65 | ✅ |
-| 7 | Politiques de blocage et de gestion des risques selon la criticité | `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement ; profil DAST plus strict) ; `security/exceptions.yml` (risques acceptés, datés, avec expiration) ; `scripts/security_gate.py` ; protection de `main` | 16, 17, 19, 21*, 22* | ✅ |
+| 7 | Politiques de blocage et de gestion des risques selon la criticité | `security/policy.yml` (Critical → blocage, High > 3 → blocage, Medium → avertissement ; profil DAST plus strict) ; `security/exceptions.yml` (risques acceptés, datés, avec expiration) ; `scripts/security_gate.py` ; protection de `main` (checks « Security gate » et « Tests ») | 16, 17, 19, 21*, 22*, 67 | ✅ |
 
 \* À prendre par le propriétaire (page réservée aux utilisateurs connectés).
 
@@ -106,7 +106,7 @@ Mise à jour : phase 10 bis (7 décembre 2026).
 |---|---|---|
 | Scénario de bout en bout avec une faille de **code** PHP (étape 1) | Démonstrations faites avec un secret et une dépendance ; Semgrep testé sur un fichier PHP de test seulement | Phase 11 : plugin Roundcube vulnérable, commit → Semgrep → blocage → correction → déploiement → ZAP → k6 → Grafana |
 | Présentation (livrable 8) | Hors dépôt | Support à préparer à partir de `docs/rapport.md` |
-| Captures 20, 21, 22, 30 et 67 | Pages GitHub réservées aux utilisateurs connectés (Security, bloc de fusion, paramètres de branche) | À prendre par le propriétaire du dépôt |
+| Captures 20, 21, 22 et 30 | Pages GitHub réservées aux utilisateurs connectés (Security, bloc de fusion, paramètres de branche). La protection de `main` est reconstituée depuis l'API (capture 67) | À prendre par le propriétaire du dépôt |
 | SLO 99 % sur 30 jours | Le parcours synthétique ne tourne que depuis la phase 10 bis : le SLI « 30 jours » couvre quelques heures, dont les pannes provoquées pour les démonstrations (budget négatif, capture 60) | Valeur significative après plusieurs jours de fonctionnement ; remise à zéro possible en supprimant les séries `k6_synthetique_*` |
 | Référence « même heure » | `offset 1d` et `offset 1w` : la comparaison n'a de sens qu'après 1 jour (puis 1 semaine) d'historique | Rien à faire : la règle se complète d'elle-même |
 | Canal d'alerte | Les e-mails passent par le serveur mail surveillé (GreenMail) ; l'issue GitHub est désormais le second canal, mais elle ne couvre que les alertes critical | Webhook Discord/Slack en option |

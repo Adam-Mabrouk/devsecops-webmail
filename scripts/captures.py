@@ -26,6 +26,15 @@ Captures DefectDojo (phase 9), sur demande : --seulement defectdojo pendant la d
   35-dashboard-securite-apres-correction.png
   36-mail-vulnerabilite-resolue.png
 
+Captures de la phase 10 bis, sur demande, --depuis/--jusqua en ms (défaut : 6 dernières heures) :
+--seulement livraison,experience,anomalies,mail-runbook
+  58-dashboard-application-livraison.png    Rangée « Livraison continue » (version, déploiements, registre)
+  59-dashboard-application-disponibilite-annotations.png  Sondes, avec annotations de déploiement
+  60-dashboard-experience-utilisateur.png   Tableau « Expérience utilisateur » (SLO, budget, Apdex)
+  61-dashboard-application-anomalies.png    Trafic et latence face à leur référence dynamique
+  62-dashboard-infrastructure-prevision.png Projections predict_linear (disque, mémoire)
+  63-mail-alerte-runbook.png                E-mail d'alerte avec le lien vers le runbook
+
 Captures des tests de charge (phase 10), sur demande, après scripts/test_charge.py :
 --seulement k6 (exécutions les plus récentes de chaque profil, lues dans load-tests/k6/results/).
   37-k6-terminal-charge.png       Sortie de k6 dans le terminal, profil charge (seuils respectés)
@@ -105,6 +114,10 @@ CAPTURES_DEFECTDOJO = ("defectdojo", "correction")
 # Phase 10 (tests de charge k6) : après scripts/test_charge.py.
 CAPTURES_K6 = ("k6", "alerte-mail", "mail-latence", "optimisation", "page-erreur", "alerting-direct",
                "alerting-apres")
+# Phase 10 bis (livraison continue, expérience utilisateur, anomalies, incidents), sur une
+# période choisie (--depuis / --jusqua en ms) qui couvre un déploiement, un retour arrière et
+# une panne (docs/scenarios-demo.md).
+CAPTURES_10BIS = ("livraison", "experience", "anomalies", "mail-runbook")
 RESULTATS_K6 = RACINE / "load-tests" / "k6" / "results"
 DEFECTDOJO = "http://127.0.0.1:8081"
 # Requêtes de ZAP, reconnues à leur User-Agent (option -config de deploy-dast.yml).
@@ -608,6 +621,48 @@ def capture_mail_alerte(navigateur, env: dict[str, str], motifs: tuple[str, ...]
     contexte.close()
 
 
+# ------------------------------------------------------------------ phase 10 bis
+def periode(depuis: str, jusqua: str, defaut_heures: int = 6) -> tuple[int, int]:
+    fin = int(jusqua) if jusqua.isdigit() else int(time.time() * 1000)
+    debut = int(depuis) if depuis.isdigit() else fin - defaut_heures * 3600 * 1000
+    return debut, fin
+
+
+def captures_livraison(page: Page, debut: int, fin: int) -> None:
+    """Déploiement réussi puis retour arrière : annotations Grafana et rangée « Livraison continue »."""
+    for (de, jusqua), nom in ((("Livraison continue (agent de déploiement)", "Logs d'accès (Traefik → Loki, liens vers Tempo)"),
+                               "58-dashboard-application-livraison.png"),
+                              (("Disponibilité (sondes blackbox)", "Connexions au webmail"),
+                               "59-dashboard-application-disponibilite-annotations.png")):
+        (SORTIE / nom).write_bytes(image_lignes(page, "dsw-application", de, jusqua, debut, fin))
+        print(f"  -> docs/captures/{nom}")
+
+
+def capture_experience(page: Page, debut: int, fin: int) -> None:
+    """Tableau « Expérience utilisateur » entier (SLO, budget d'erreur, Apdex, étapes)."""
+    image = image_lignes(page, "dsw-experience", "Objectif de service : 99 % de parcours réussis sur 30 jours",
+                         None, debut, fin)
+    (SORTIE / "60-dashboard-experience-utilisateur.png").write_bytes(image)
+    print("  -> docs/captures/60-dashboard-experience-utilisateur.png")
+
+
+def captures_anomalies(page: Page, debut: int, fin: int) -> None:
+    """Référence dynamique (tableau Application) et prévisions predict_linear (Infrastructure)."""
+    for uid, de, jusqua, nom in (
+            ("dsw-application", "Détection d'anomalies (référence dynamique)",
+             "Livraison continue (agent de déploiement)", "61-dashboard-application-anomalies.png"),
+            ("dsw-infrastructure", "Prévision de saturation (predict_linear)", "Conteneurs (cAdvisor)",
+             "62-dashboard-infrastructure-prevision.png")):
+        (SORTIE / nom).write_bytes(image_lignes(page, uid, de, jusqua, debut, fin))
+        print(f"  -> docs/captures/{nom}")
+
+
+def capture_mail_runbook(navigateur, env: dict[str, str]) -> None:
+    """E-mail d'alerte critical avec le bouton « Procédure (runbook) »."""
+    capture_mail_alerte(navigateur, env, ("[ALERTE CRITICAL]", "Webmail indisponible"),
+                        "63-mail-alerte-runbook.png")
+
+
 def capture_alerting_direct(page: Page) -> None:
     """Pendant l'effondrement : alertes en cours dans Prometheus, puis Alertmanager avec les
     alertes inhibées affichées (ForceBruteConnexion inhibée par ImapEnEchecRecent)."""
@@ -749,7 +804,7 @@ def main() -> None:
     parser.add_argument("--attente", type=int, default=30, help="secondes d'attente après le trafic (défaut : 30)")
     parser.add_argument("--visible", action="store_true", help="afficher le navigateur")
     parser.add_argument("--seulement", help="captures à prendre, séparées par des virgules, parmi : "
-                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6) + " (défaut : les 4 premières)")
+                        + ", ".join(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6 + CAPTURES_10BIS) + " (défaut : les 4 premières)")
     parser.add_argument("--rapport-zap-avant", default="reports/zap-avant/zap-report.html",
                         help="rapport HTML ZAP avant corrections (capture 23)")
     parser.add_argument("--rapport-zap", default="reports/zap-local/zap-report.html",
@@ -760,7 +815,7 @@ def main() -> None:
     parser.add_argument("--k6-avant", help="testid du stress « avant » (capture optimisation ; défaut : le plus ancien)")
     args = parser.parse_args()
     cles = args.seulement.split(",") if args.seulement else list(CAPTURES_DEFAUT)
-    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6)
+    inconnues = set(cles) - set(CAPTURES_DEFAUT + CAPTURES_ALERTES + CAPTURES_DAST + CAPTURES_DEFECTDOJO + CAPTURES_K6 + CAPTURES_10BIS)
     if inconnues:
         parser.error(f"capture inconnue : {', '.join(sorted(inconnues))}")
 
@@ -787,7 +842,8 @@ def main() -> None:
                 capture_rapport_zap(page, RACINE / args.rapport_zap_avant, "23-zap-rapport-avant-corrections.png")
                 capture_rapport_zap(page, RACINE / args.rapport_zap, "29-zap-rapport-apres-corrections.png")
             if {"loki", "service-graph", "dashboards", "dashboard-securite-alertes", "loki-zap", "dashboards-zap",
-                "defectdojo", "correction", "k6", "alerte-mail", "optimisation", "page-erreur", "alerting-apres"} & set(cles):
+                "defectdojo", "correction", "k6", "alerte-mail", "optimisation", "page-erreur", "alerting-apres",
+                "livraison", "experience", "anomalies"} & set(cles):
                 connexion_grafana(page, env)
             if "loki" in cles:
                 visite_fraiche(navigateur, env)
@@ -835,6 +891,15 @@ def main() -> None:
                 capture_page_erreur(page, args.depuis, args.jusqua)
                 capture_mail_alerte(navigateur, env, ("[ALERTE CRITICAL]", "Webmail en erreur"),
                                     "49-mail-alerte-page-erreur.png")
+            debut, fin = periode(args.depuis, args.jusqua)
+            if "livraison" in cles:
+                captures_livraison(page, debut, fin)
+            if "experience" in cles:
+                capture_experience(page, debut, fin)
+            if "anomalies" in cles:
+                captures_anomalies(page, debut, fin)
+            if "mail-runbook" in cles:
+                capture_mail_runbook(navigateur, env)
         except PWTimeout as exc:
             page.screenshot(path=str(SORTIE / "erreur.png"), full_page=True)
             sys.exit(f"Échec : {exc}\nÉtat de la page enregistré dans docs/captures/erreur.png")

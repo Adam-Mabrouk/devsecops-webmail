@@ -1320,7 +1320,7 @@
       "type": "timeseries",
       "id": 19,
       "title": "Mémoire : projection à 2 h rapportée à la limite",
-      "description": "Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu). Axe borné à 200 % : au démarrage d'un conteneur, la montée normale de sa mémoire donne des projections de plusieurs milliers de % (les alertes l'ignorent : elles exigent en plus un usage réel au-delà de 60 % de la limite).",
+      "description": "Au-delà de 100 % (ligne rouge) : la tendance atteint la limite (alertes MemoireConteneurSaturationPrevue, TasJavaGreenMailSaturationPrevu). Axe borné à 200 %. Seuls les conteneurs démarrés depuis plus d'une heure sont projetés : avant, la tendance d'une heure contient la montée normale du démarrage et donne des projections de plusieurs milliers de % (les alertes l'ignorent : elles exigent en plus un usage réel au-delà de 60 % de la limite).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1338,7 +1338,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "100 * max by (container_label_com_docker_compose_service) (predict_linear(container_memory_working_set_bytes{container_label_com_docker_compose_service!=\"\"}[1h], 2 * 3600)) / max by (container_label_com_docker_compose_service) (container_spec_memory_limit_bytes{container_label_com_docker_compose_service!=\"\"} > 0)",
+          "expr": "100 * max by (container_label_com_docker_compose_service) (predict_linear(container_memory_working_set_bytes{container_label_com_docker_compose_service!=\"\"}[1h], 2 * 3600)) / max by (container_label_com_docker_compose_service) (container_spec_memory_limit_bytes{container_label_com_docker_compose_service!=\"\"} > 0) and on (container_label_com_docker_compose_service) min by (container_label_com_docker_compose_service) (time() - container_start_time_seconds{container_label_com_docker_compose_service!=\"\"}) > 3600",
           "legendFormat": "{{container_label_com_docker_compose_service}}",
           "instant": false,
           "range": true
