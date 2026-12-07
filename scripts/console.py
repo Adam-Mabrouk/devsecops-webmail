@@ -652,6 +652,9 @@ def analyse(variante: str) -> Callable[[Tache], None]:
 
 
 # ====================================================================== 3. pipeline GitHub
+CHECKS_OBLIGATOIRES = ("Security gate (politique de blocage)", "Tests", "Security gate DAST (ZAP)")
+
+
 def lire_etat_demo() -> dict:
     try:
         return json.loads(ETAT_DEMO.read_text(encoding="utf-8")) if ETAT_DEMO.exists() else {}
@@ -671,13 +674,18 @@ def infos_pr(numero: int | None) -> dict | None:
                  "number,title,url,state,mergeStateStatus,mergedAt,createdAt,headRefName,statusCheckRollup")
     if not pr:
         return None
-    jobs = []
-    for c in pr.get("statusCheckRollup") or []:
-        if c.get("__typename") != "CheckRun":
+    jobs, vus = [], set()
+    # Les plus récents d'abord ; un job par nom (les exécutions push et pull_request de la
+    # même branche portent les mêmes jobs) ; les analyses du code scanning (sans workflow) sont
+    # résumées par l'onglet Security de GitHub, pas ici.
+    for c in sorted(pr.get("statusCheckRollup") or [], key=lambda c: c.get("startedAt") or "", reverse=True):
+        if c.get("__typename") != "CheckRun" or not c.get("workflowName") or c.get("name") in vus:
             continue
-        jobs.append({"nom": c.get("name"), "workflow": c.get("workflowName"),
+        vus.add(c.get("name"))
+        jobs.append({"obligatoire": c.get("name") in CHECKS_OBLIGATOIRES,"nom": c.get("name"), "workflow": c.get("workflowName"),
                      "conclusion": (c.get("conclusion") or c.get("status") or "").upper(),
                      "duree": duree_s(c.get("startedAt"), c.get("completedAt")), "url": c.get("detailsUrl")})
+    jobs.sort(key=lambda j: (not j["obligatoire"], j["conclusion"] == "SUCCESS", j["nom"] or ""))
     rouges = sum(1 for j in jobs if j["conclusion"] in ("FAILURE", "CANCELLED", "TIMED_OUT"))
     return {"numero": pr["number"], "titre": pr["title"], "url": pr["url"], "etat": pr["state"],
             "fusion": pr.get("mergeStateStatus"), "fusionnee": pr.get("mergedAt"), "creee": pr.get("createdAt"),
@@ -696,7 +704,7 @@ def etat_pipeline() -> dict:
     num_corr = (demo.get("pr_corr") or {}).get("number") or derniere_pr("demo-correction", "merged")
     with concurrent.futures.ThreadPoolExecutor(3) as ex:
         f_vuln, f_corr = ex.submit(infos_pr, num_vuln), ex.submit(infos_pr, num_corr)
-        f_runs = ex.submit(gh_json, "run", "list", "--repo", DEPOT, "--branch", "main", "-L", "6", "--json",
+        f_runs = ex.submit(gh_json, "run", "list", "--repo", DEPOT, "--branch", "main", "-L", "3", "--json",
                            "databaseId,workflowName,status,conclusion,createdAt,updatedAt,url,event,headSha")
         vuln, corr, runs = f_vuln.result(), f_corr.result(), f_runs.result() or []
     for r in runs:

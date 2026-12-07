@@ -68,6 +68,9 @@ def main() -> int:
             except Exception:   # noqa: BLE001  (capture quand même : elle montrera l'état réel)
                 print(f"  {fichier} : « {attendu} » non trouvé, capture de l'état affiché")
             page.wait_for_timeout(1500)
+            # Barre fixe masquée (sinon superposée au contenu en pleine page) ; la CSP de la console
+            # refuse tout style injecté, d'où le passage par le DOM.
+            page.eval_on_selector(".navigation", "n => n.style.display = 'none'")
             page.screenshot(path=str(SORTIE / fichier), full_page=True)
             print(f"  {fichier}")
         navigateur.close()

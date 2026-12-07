@@ -98,7 +98,7 @@ function rendreConstruction() {
       el("h3", { text: "Comment c'est construit" }),
       el("div", { class: "etiquettes" }, c.outils.map((o) => el("span", { class: "etiquette", text: o }))),
       el("ul", {}, c.fichiers.map((f) => el("li", {}, el("a", { href: f.url }, el("code", { text: f.chemin }))))),
-      c.explication.map((p) => el("p", { text: p })));
+      ...c.explication.map((p) => el("p", { text: p })));
   });
 }
 
@@ -186,7 +186,8 @@ function cartePr(pr, titre) {
     el("p", { text: pr.titre }),
     el("div", { class: "chiffres" }, chiffre(pr.rouges, "jobs en échec", pr.rouges ? "ko" : "ok"), chiffre(pr.verts, "jobs réussis", "ok")),
     tableau(["Job", "État", "Durée"], pr.jobs.filter((j) => j.conclusion !== "SKIPPED").map((j) =>
-      [el("a", { href: j.url }, j.nom), etatJob(j.conclusion), duree(j.duree)])));
+      [el("span", {}, el("a", { href: j.url }, j.nom), j.obligatoire ? el("span", { class: "etiquette obligatoire", text: "obligatoire" }) : null),
+        etatJob(j.conclusion), duree(j.duree)])));
 }
 function rendrePipeline(d) {
   remplacer("r-pipeline",
@@ -213,7 +214,9 @@ function blocZap(z, titre, source) {
       chiffre(z.par_risque.Medium, "MEDIUM", z.par_risque.Medium ? "attention" : "ok"),
       chiffre(z.par_risque.Low, "LOW"), chiffre(z.par_risque.Informational, "INFO"),
       m.requetes_loki !== undefined && m.requetes_loki !== null ? chiffre(m.requetes_loki, "requêtes vues dans Loki") : null),
-    tableau(["Risque", "Alerte ZAP", "CWE", "Instances"], z.alertes.map((a) => [sev(a.risque), a.nom, a.cwe || "—", String(a.instances)])),
+    tableau(["Risque", "Alerte ZAP", "CWE", "Instances"], z.alertes.filter((a) => a.risque !== "Informational").slice(0, 4)
+      .map((a) => [sev(a.risque), a.nom, a.cwe || "—", String(a.instances)])),
+    el("p", { class: "vide", text: `${z.nb_alertes} types d'alertes au total (dont ${z.par_risque.Informational} INFO) : détail dans le rapport HTML.` }),
     el("div", { class: "liens" }, z.html ? el("a", { href: `/rapports/zap/${source}`, download: "" }, "Rapport HTML ZAP") : null));
 }
 function rendreDast(d) {
@@ -221,7 +224,7 @@ function rendreDast(d) {
     el("div", { class: "deux-colonnes" }, blocZap(d.prepare, "Dernier DAST de main (GitHub Actions)", "prepare"), blocZap(d.local, "ZAP baseline local", "local")),
     el("div", { class: "deux-colonnes" },
       el("div", {}, el("div", { class: "bloc-titre", text: "Corrections appliquées (Traefik, en-têtes de sécurité)" }),
-        el("ul", {}, d.corrections.map((c) => el("li", {}, el("code", { text: c }))))),
+        el("ul", { class: "liste-colonnes" }, d.corrections.map((c) => el("li", {}, el("code", { text: c }))))),
       el("div", {}, el("div", { class: "bloc-titre", text: "Risques acceptés pour ZAP (exceptions.yml)" }),
         d.exceptions_zap.length ? el("ul", {}, d.exceptions_zap.map((e) => el("li", {}, el("code", { text: e })))) : vide("aucun"))));
 }
