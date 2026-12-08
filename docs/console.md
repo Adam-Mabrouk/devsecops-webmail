@@ -37,6 +37,32 @@ Raccourcis : `1` à `7` (étapes), `←` et `→`, `C` (chronomètre de 5 min). 
 
 Chaque carte montre « Comment c'est construit » : outil et version (lus dans le dépôt), fichier de configuration (lien GitHub) et deux lignes d'explication. Un résultat obtenu avant l'ouverture de la page porte la mention **« préparé à HH:MM »**. Chaque analyse produit un rapport HTML téléchargeable.
 
+## Analyse manuelle dans le terminal (`scan_manuel.ps1`)
+
+Le même contrôle que l'étape 2, mais dans un terminal PowerShell : on voit la commande Docker exacte, puis les résultats. Utile en plan B si le navigateur ou la console posent problème, ou pour montrer au jury que la console ne fait rien de plus qu'appeler les outils.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\scan_manuel.ps1                  # Gitleaks puis Semgrep
+powershell -ExecutionPolicy Bypass -File scripts\scan_manuel.ps1 -Outil gitleaks  # un seul outil
+powershell -ExecutionPolicy Bypass -File scripts\scan_manuel.ps1 -Outil semgrep
+```
+
+| Point | Comportement |
+|---|---|
+| Cible | Version **vulnérable** du plugin (`demo/phase11/annuaire_demo.vulnerable.php.modele`), copiée dans un dossier temporaire sous `app/plugins/annuaire_demo/annuaire_demo.php`, avec une clé factice tirée au hasard |
+| Semgrep | Image `SEMGREP_IMAGE` lue dans `security.yml` (version et empreinte), mêmes `--config` que la pipeline : `p/php`, `p/owasp-top-ten`, `p/secrets`, `security/semgrep/regles` |
+| Gitleaks | Même version que la pipeline (`GITLEAKS_VERSION`), en image officielle épinglée par empreinte : la pipeline utilise le binaire de cette version, vérifié par SHA-256. Le script refuse de tourner si les deux versions divergent. Mode `dir`, car le plugin vulnérable n'est pas dans l'historique de `main` |
+| Affichage | Avant chaque outil, la commande exacte ; ensuite un tableau règle / fichier / ligne / sévérité, au barème de la security gate (secret → CRITICAL ; Semgrep selon le CVSS `security-severity`) |
+| Secret | Gitleaks en `--redact` ; le rapport texte de Semgrep, qui recopie les lignes de code, est masqué ; le dossier temporaire est supprimé à la fin |
+| Effets | Aucun : rien n'est écrit dans `reports/`, rien n'est envoyé à DefectDojo, donc ni métrique ni alerte |
+
+Résultat attendu (≈ 10 s, mesuré le 7 décembre 2026) :
+
+| Outil | Règle | Fichier | Ligne | Sévérité |
+|---|---|---|---:|---|
+| Gitleaks | `generic-api-key` | `app/plugins/annuaire_demo/annuaire_demo.php` | 25 | CRITICAL (secret) |
+| Semgrep | `roundcube-sqli-entree-utilisateur` | `app/plugins/annuaire_demo/annuaire_demo.php` | 43 | CRITICAL (CVSS 9.0) |
+
 ## Sécurité de la console
 
 Voir le rapport, § 4.14.3. En résumé :
@@ -57,5 +83,6 @@ Voir le rapport, § 4.14.3. En résumé :
 | `console/templates/index.html`, `console/static/console.css`, `console/static/console.js` | Interface (sans framework) |
 | `console/requirements.txt` | Flask, Werkzeug, PyYAML (épinglés, analysés par Trivy fs) |
 | `scripts/captures_console.py` | Captures 80 à 91 (Playwright, 1920 × 1080) |
+| `scripts/scan_manuel.ps1` | Gitleaks puis Semgrep sur le plugin vulnérable, dans le terminal, sans DefectDojo ni alerte |
 | `tests/test_console.py` | Tests des protections |
 | `reports/console/` (ignoré par Git) | Résultats, rapports HTML, rapports ZAP |
