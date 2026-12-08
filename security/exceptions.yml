@@ -53,7 +53,9 @@ exceptions:
     expiration: 2027-03-04
 
   - reference: imagemagick-libtiff
-    ids: [CVE-2026-140370, CVE-2026-140372, CVE-2026-140373, CVE-2026-140374, CVE-2026-140378, CVE-2026-52490]
+    # CVE-2026-140360, -140363 et -140364 ajoutées le 2026-12-08 : même publication (2026-12-01),
+    # même correctif amont (ImageMagick 7.1.2-36), toujours aucune version corrigée chez Debian.
+    ids: [CVE-2026-140360, CVE-2026-140363, CVE-2026-140364, CVE-2026-140370, CVE-2026-140372, CVE-2026-140373, CVE-2026-140374, CVE-2026-140378, CVE-2026-52490]
     outils: [trivy-image]
     composants: [imagemagick-7-common, libmagickcore-7.q16-10, libmagickwand-7.q16-10, libtiff6]
     justification: >-
